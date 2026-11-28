@@ -79,18 +79,19 @@ class MatrixMemExecReq(p: Parameters) extends Bundle {
     val stride = UInt(32.W)
 }
 
-class MatrixMemDirectReq(p: Parameters) extends Bundle {
-    val write = Bool()  // 0=读, 1=写
-    val addr = UInt(p.axi2AddrBits.W)   // 地址
-    val wdata = UInt(p.axi2DataBits.W)  // 写数据
-    val wmask = UInt((p.axi2DataBits / 8).W)    // 写掩码
+class MatrixDtcmWriteReq extends Bundle {
+    val addr = UInt(12.W)
+    val data = UInt(512.W)
+    val mask = UInt(64.W)
 }
 
-class MatrixMemDirectIO(p: Parameters) extends Bundle {
-    val req = Output(Valid(new MatrixMemDirectReq(p)))
-    val busy = Input(Bool())
-    val rvalid = Input(Bool())
-    val rdata = Input(UInt(p.axi2DataBits.W))
+// MatrixCore initiates independent 64-byte reads and writes.
+// Addresses are local DTCM row indices (byte offset [17:6]), not byte addresses.
+// Hold requests until fire; each accepted read returns next cycle without backpressure.
+class MatrixDtcmIO extends Bundle {
+    val read = Decoupled(UInt(12.W))
+    val write = Decoupled(new MatrixDtcmWriteReq)
+    val response = Flipped(Valid(UInt(512.W)))
 }
 
 

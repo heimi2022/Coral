@@ -100,10 +100,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val core = withClockAndReset(cg.io.clk_o, core_reset) { Core(p, coreModuleName) }
         if (p.enableMatrix) {
             io.matrix_axi_master.get <> core.io.matrixAxi.get
-            // MatrixCore disables its legacy direct-dmem requests; DMA uses AXI.
-            core.io.matrixMem.get.busy := false.B
-            core.io.matrixMem.get.rvalid := false.B
-            core.io.matrixMem.get.rdata := 0.U
         }
         // Keep the core clock available for abstract debug commands after
         // OpenOCD has observed the halt and deasserted haltreq.
@@ -210,11 +206,26 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         dtcm.io.wdata0 := dtcmAdapter.io.sram.wdata
         dtcm.io.wmask0 := dtcmAdapter.io.sram.wmask
         dtcmAdapter.io.sram.rdata := dtcm.io.rdata0
-        dtcm.io.valid1 := false.B
-        dtcm.io.write1 := false.B
-        dtcm.io.addr1 := 0.U
-        dtcm.io.wdata1 := 0.U
-        dtcm.io.wmask1 := 0.U
+        if (p.enableMatrix) {
+            val matrixDtcm = core.io.matrixDtcm.get
+            dtcm.io.valid1 := matrixDtcm.read.valid
+            dtcm.io.addr1 := matrixDtcm.read.bits
+            matrixDtcm.read.ready := dtcm.io.ready1
+            matrixDtcm.response.valid := dtcm.io.rvalid1
+            matrixDtcm.response.bits := dtcm.io.rdata1
+            dtcm.io.valid2 := matrixDtcm.write.valid
+            dtcm.io.addr2 := matrixDtcm.write.bits.addr
+            dtcm.io.wdata2 := matrixDtcm.write.bits.data
+            dtcm.io.wmask2 := matrixDtcm.write.bits.mask
+            matrixDtcm.write.ready := dtcm.io.ready2
+        } else {
+            dtcm.io.valid1 := false.B
+            dtcm.io.addr1 := 0.U
+            dtcm.io.valid2 := false.B
+            dtcm.io.addr2 := 0.U
+            dtcm.io.wdata2 := 0.U
+            dtcm.io.wmask2 := 0.U
+        }
         val dtcmArbiter = Module(new FabricArbiter(p, tcmPortCount))
         dtcmArbiter.io.port <> dtcmWrapper.io.fabric
         dtcmArbiter.io.source(0).readDataAddr := MakeValid(

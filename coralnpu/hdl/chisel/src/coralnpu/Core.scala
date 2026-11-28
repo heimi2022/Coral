@@ -24,7 +24,7 @@ import java.nio.charset.{StandardCharsets}
 import coralnpu.rvv.{RvvCore}
 import _root_.circt.stage.ChiselStage
 import scala.collection.mutable.Stack
-import coralnpu.matrix.{MatrixCoreWrapper, MatrixMemDirectIO}
+import coralnpu.matrix.{MatrixCoreWrapper, MatrixDtcmIO}
 
 
 object Core {
@@ -54,8 +54,8 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
         // Bus between core and and external memories or peripherals.
         val ebus = new EBusIO(p)
 
-        // matrix direct memory path
-        val matrixMem = Option.when(p.enableMatrix)(new MatrixMemDirectIO(p))
+        // Independent 64-byte matrix DTCM read and write paths.
+        val matrixDtcm = Option.when(p.enableMatrix)(new MatrixDtcmIO)
         // Dedicated 512-bit AXI master for MatrixDma DDR accesses.
         val matrixAxi = Option.when(p.enableMatrix)(new AxiMasterIO(32, p.matrixAxiDataBits, 1))
 
@@ -74,11 +74,7 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
     val matrixCore = Option.when(p.enableMatrix)(Module(new MatrixCoreWrapper(p)))
     if (p.enableMatrix) {
         matrixCore.get.io.core <> score.io.matrixcore.get
-        io.matrixMem.get.req.valid := matrixCore.get.io.dmem.req.valid
-        io.matrixMem.get.req.bits := matrixCore.get.io.dmem.req.bits
-        matrixCore.get.io.dmem.busy := io.matrixMem.get.busy
-        matrixCore.get.io.dmem.rvalid := io.matrixMem.get.rvalid
-        matrixCore.get.io.dmem.rdata := io.matrixMem.get.rdata
+        io.matrixDtcm.get <> matrixCore.get.io.dtcm
         io.matrixAxi.get <> matrixCore.get.io.axi
     }
 

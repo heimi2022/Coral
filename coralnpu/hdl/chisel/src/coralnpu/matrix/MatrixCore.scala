@@ -53,14 +53,16 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     val xmsat_set_valid_o = Output(Bool())
     val xmsat_set_bits_o = Output(Bool())
 
-    val dmem_req_valid_o = Output(Bool())
-    val dmem_req_write_o = Output(Bool())
-    val dmem_req_addr_o = Output(UInt(p.axi2AddrBits.W))
-    val dmem_req_wdata_o = Output(UInt(256.W))
-    val dmem_req_wmask_o = Output(UInt(32.W))
-    val dmem_busy_i = Input(Bool())
-    val dmem_rvalid_i = Input(Bool())
-    val dmem_rdata_i = Input(UInt(256.W))
+    val dtcm_read_valid_o = Output(Bool())
+    val dtcm_read_ready_i = Input(Bool())
+    val dtcm_read_addr_o = Output(UInt(12.W))
+    val dtcm_rvalid_i = Input(Bool())
+    val dtcm_rdata_i = Input(UInt(512.W))
+    val dtcm_write_valid_o = Output(Bool())
+    val dtcm_write_ready_i = Input(Bool())
+    val dtcm_write_addr_o = Output(UInt(12.W))
+    val dtcm_write_data_o = Output(UInt(512.W))
+    val dtcm_write_mask_o = Output(UInt(64.W))
 
     // MatrixDma 使用独立的 512-bit AXI master 访问 DDR。
     val m_axi_arvalid_o = Output(Bool())
@@ -117,7 +119,7 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
 class MatrixCoreWrapper(p: Parameters) extends Module {
   val io = IO(new Bundle {
     val core = new MatrixCoreIO(p)
-    val dmem = new MatrixMemDirectIO(p)
+    val dtcm = new MatrixDtcmIO
     val axi = new AxiMasterIO(32, p.matrixAxiDataBits, 1)
   })
 
@@ -167,14 +169,16 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   io.core.csr.xmfflags_set.valid := false.B
   io.core.csr.xmfflags_set.bits := 0.U(5.W)
 
-  io.dmem.req.valid := matrixCore.io.dmem_req_valid_o
-  io.dmem.req.bits.write := matrixCore.io.dmem_req_write_o
-  io.dmem.req.bits.addr := matrixCore.io.dmem_req_addr_o
-  io.dmem.req.bits.wdata := matrixCore.io.dmem_req_wdata_o
-  io.dmem.req.bits.wmask := matrixCore.io.dmem_req_wmask_o
-  matrixCore.io.dmem_busy_i := io.dmem.busy
-  matrixCore.io.dmem_rvalid_i := io.dmem.rvalid
-  matrixCore.io.dmem_rdata_i := io.dmem.rdata
+  io.dtcm.read.valid := matrixCore.io.dtcm_read_valid_o
+  io.dtcm.read.bits := matrixCore.io.dtcm_read_addr_o
+  matrixCore.io.dtcm_read_ready_i := io.dtcm.read.ready
+  matrixCore.io.dtcm_rvalid_i := io.dtcm.response.valid
+  matrixCore.io.dtcm_rdata_i := io.dtcm.response.bits
+  io.dtcm.write.valid := matrixCore.io.dtcm_write_valid_o
+  io.dtcm.write.bits.addr := matrixCore.io.dtcm_write_addr_o
+  io.dtcm.write.bits.data := matrixCore.io.dtcm_write_data_o
+  io.dtcm.write.bits.mask := matrixCore.io.dtcm_write_mask_o
+  matrixCore.io.dtcm_write_ready_i := io.dtcm.write.ready
 
   // Keep the matrix DMA as a separate 512-bit AXI master.  The scalar/RVV
   // master may use a different width and is arbitrated elsewhere.

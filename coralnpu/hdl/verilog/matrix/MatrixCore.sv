@@ -64,15 +64,19 @@ module MatrixCore #(
     output logic         xmsat_set_valid_o,
     output logic         xmsat_set_bits_o,
 
-    // mem 读写接口
-    output logic         dmem_req_valid_o,
-    output logic         dmem_req_write_o,
-    output logic [31:0]  dmem_req_addr_o,
-    output logic [255:0] dmem_req_wdata_o,
-    output logic [31:0]  dmem_req_wmask_o,
-    input  logic         dmem_busy_i,
-    input  logic         dmem_rvalid_i,
-    input  logic [255:0] dmem_rdata_i,
+    // Independent DTCM ports; addresses select local 64-byte rows [17:6].
+    // Hold requests until valid && ready; reads return next cycle without rready.
+    output logic         dtcm_read_valid_o,
+    input  logic         dtcm_read_ready_i,
+    output logic [11:0]  dtcm_read_addr_o,
+    input  logic         dtcm_rvalid_i,
+    input  logic [511:0] dtcm_rdata_i,
+    
+    output logic         dtcm_write_valid_o,
+    input  logic         dtcm_write_ready_i,
+    output logic [11:0]  dtcm_write_addr_o,
+    output logic [511:0] dtcm_write_data_o,
+    output logic [63:0]  dtcm_write_mask_o,
 
     // MatrixDma 专用的 512-bit AXI master。
     output logic         m_axi_arvalid_o,
@@ -415,12 +419,13 @@ module MatrixCore #(
         .rd_data_o          ( pe_rd_data_w              )
     );
 
-    // 旧 direct-dmem 通路已被专用 AXI master 取代，暂时保留顶层端口兼容 Chisel。
-    assign dmem_req_valid_o = 1'b0;
-    assign dmem_req_write_o = 1'b0;
-    assign dmem_req_addr_o  = 32'b0;
-    assign dmem_req_wdata_o = 256'b0;
-    assign dmem_req_wmask_o = 32'b0;
+    // Interface wiring is in place; DMA request generation will be added next.
+    assign dtcm_read_valid_o = 1'b0;
+    assign dtcm_read_addr_o = 12'b0;
+    assign dtcm_write_valid_o = 1'b0;
+    assign dtcm_write_addr_o = 12'b0;
+    assign dtcm_write_data_o = 512'b0;
+    assign dtcm_write_mask_o = 64'b0;
 
     assign m_axi_awvalid_o = dma_m_axi_awvalid_w;
     assign m_axi_awid_o    = dma_m_axi_awid_w;

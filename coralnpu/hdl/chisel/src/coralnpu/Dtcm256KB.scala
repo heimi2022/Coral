@@ -19,13 +19,15 @@ class Dtcm256KBBlackBox extends BlackBox with HasBlackBoxResource {
     val rvalid0 = Output(Bool())
     val rdata0 = Output(UInt(512.W))
     val valid1 = Input(Bool())
-    val write1 = Input(Bool())
     val addr1 = Input(UInt(12.W))
-    val wdata1 = Input(UInt(512.W))
-    val wmask1 = Input(UInt(64.W))
     val ready1 = Output(Bool())
     val rvalid1 = Output(Bool())
     val rdata1 = Output(UInt(512.W))
+    val valid2 = Input(Bool())
+    val addr2 = Input(UInt(12.W))
+    val wdata2 = Input(UInt(512.W))
+    val wmask2 = Input(UInt(64.W))
+    val ready2 = Output(Bool())
   })
 
   // Keep the compiler macro and both assembly levels with the emitted RTL.
@@ -36,8 +38,8 @@ class Dtcm256KBBlackBox extends BlackBox with HasBlackBoxResource {
   addResource("hdl/verilog/sram/DTCM/DTCM_256KB.sv")
 }
 
-// Fixed 256 KiB single-port memory: 4096 rows, each containing 64 bytes.
-// Each port can address any row; conflicts are arbitrated per 64 KiB unit.
+// Fixed 256 KiB memory with three logical ports and four single-port 64 KiB units.
+// Addresses are 64-byte row indices, corresponding to local byte offset [17:6].
 class Dtcm256KB extends Module {
   val io = IO(new Bundle {
     val write0 = Input(Bool())
@@ -49,15 +51,18 @@ class Dtcm256KB extends Module {
     val ready0 = Output(Bool())
     val rvalid0 = Output(Bool())
     val rdata0 = Output(UInt(512.W))
-    // Port 1 always accesses all four banks when valid.
+    // Matrix read port: always enables all four banks.
     val valid1 = Input(Bool())
-    val write1 = Input(Bool())
     val addr1 = Input(UInt(12.W))
-    val wdata1 = Input(UInt(512.W))
-    val wmask1 = Input(UInt(64.W))
     val ready1 = Output(Bool())
     val rvalid1 = Output(Bool())
     val rdata1 = Output(UInt(512.W))
+    // Matrix write port: all banks enabled, with per-byte write masks.
+    val valid2 = Input(Bool())
+    val addr2 = Input(UInt(12.W))
+    val wdata2 = Input(UInt(512.W))
+    val wmask2 = Input(UInt(64.W))
+    val ready2 = Output(Bool())
   })
 
   private val sram = Module(new Dtcm256KBBlackBox)
@@ -72,11 +77,13 @@ class Dtcm256KB extends Module {
   io.rvalid0 := sram.io.rvalid0
   io.rdata0 := sram.io.rdata0
   sram.io.valid1 := io.valid1
-  sram.io.write1 := io.write1
   sram.io.addr1 := io.addr1
-  sram.io.wdata1 := io.wdata1
-  sram.io.wmask1 := io.wmask1
   io.ready1 := sram.io.ready1
   io.rvalid1 := sram.io.rvalid1
   io.rdata1 := sram.io.rdata1
+  sram.io.valid2 := io.valid2
+  sram.io.addr2 := io.addr2
+  sram.io.wdata2 := io.wdata2
+  sram.io.wmask2 := io.wmask2
+  io.ready2 := sram.io.ready2
 }
