@@ -69,33 +69,52 @@ class MatrixDecodeSpec extends AnyFreeSpec with ChiselSim {
           (1L << 15) | (width.toLong << 10) | (reg.toLong << 7) | 0x2bL
         val op = if (store == 1) memoryOps(family)._2 else memoryOps(family)._1
         dut.io.inst.poke(inst.U)
-        dut.io.outKind.expect(MatrixInstKind.MEMORY.litValue)
-        dut.io.outIsMisc.expect(false.B)
-        dut.io.outIsZero.expect(false.B)
-        dut.io.outMemOp.expect(op.litValue)
-        dut.io.outIsLoad.expect((store == 0).B)
-        dut.io.outIsStore.expect((store == 1).B)
-        dut.io.out.elemWidth.expect(width)
-        // Cover the layout conversion moved from MatrixCore to Dispatch.
-        val (rows, cols) = family match {
-          case 0 => (17, 64)
-          case 1 => if (store == 0) (49, 64) else (64, 49)
-          case 2 | 6 => (17, 49)
-          case 3 => (64, 64 >> width)
-          case 4 => if (store == 0) (2, 17) else (17, 64)
-          case 5 => if (store == 0) (2, 49) else (64, 49)
+        if (store == 0 && isC) {
+          dut.io.outKind.expect(MatrixInstKind.OTHER.litValue)
+          dut.io.outIsLoad.expect(false.B)
+          dut.io.outIsStore.expect(false.B)
+          dut.io.out.writeC.expect(0)
+          dut.io.out.writeAbData.expect(0)
+          dut.io.out.writeAbScale.expect(0)
+        } else {
+          dut.io.outKind.expect(MatrixInstKind.MEMORY.litValue)
+          dut.io.outIsMisc.expect(false.B)
+          dut.io.outIsZero.expect(false.B)
+          dut.io.outMemOp.expect(op.litValue)
+          dut.io.outIsLoad.expect((store == 0).B)
+          dut.io.outIsStore.expect((store == 1).B)
+          dut.io.out.elemWidth.expect(width)
+          // Cover the layout conversion moved from MatrixCore to Dispatch.
+          val (rows, cols) = family match {
+            case 0 => (17, 64)
+            case 1 => if (store == 0) (49, 64) else (64, 49)
+            case 2 | 6 => (17, 49)
+            case 3 => (64, 64 >> width)
+            case 4 => if (store == 0) (2, 17) else (17, 64)
+            case 5 => if (store == 0) (2, 49) else (64, 49)
+          }
+          dut.io.outMemShape.rows.expect(rows)
+          dut.io.outMemShape.cols.expect(cols)
+          dut.io.out.readAbData.expect(if (store == 1 && !isC && !isScale) 4 else 0)
+          dut.io.out.readAbScale.expect(if (store == 1 && isScale) 4 else 0)
+          dut.io.out.readC.expect(if (store == 1 && isC) 4 else 0)
+          dut.io.out.writeAbData.expect(if (store == 0 && !isC && !isScale) 4 else 0)
+          dut.io.out.writeAbScale.expect(if (store == 0 && isScale) 4 else 0)
+          dut.io.out.writeC.expect(0)
+          dut.io.out.readRs1.expect(true.B)
+          dut.io.out.readRs2.expect((family != 3).B)
         }
-        dut.io.outMemShape.rows.expect(rows)
-        dut.io.outMemShape.cols.expect(cols)
-        dut.io.out.readAbData.expect(if (store == 1 && !isC && !isScale) 4 else 0)
-        dut.io.out.readAbScale.expect(if (store == 1 && isScale) 4 else 0)
-        dut.io.out.readC.expect(if (store == 1 && isC) 4 else 0)
-        dut.io.out.writeAbData.expect(if (store == 0 && !isC && !isScale) 4 else 0)
-        dut.io.out.writeAbScale.expect(if (store == 0 && isScale) 4 else 0)
-        dut.io.out.writeC.expect(if (store == 0 && isC) 4 else 0)
-        dut.io.out.readRs1.expect(true.B)
-        dut.io.out.readRs2.expect((family != 3).B)
         dut.clock.step() // Check the rebuilt queue-access masks against instruction decode.
+      }
+
+      // Whole-register LOAD is supported only for A/B destinations.
+      for (reg <- 4 until 8) {
+        val inst = (3L << 28) | (1L << 26) | (1L << 15) |
+          (reg.toLong << 7) | 0x2bL
+        dut.io.inst.poke(inst.U)
+        dut.io.outKind.expect(MatrixInstKind.OTHER.litValue)
+        dut.io.outIsLoad.expect(false.B)
+        dut.io.out.writeC.expect(0)
       }
 
       val mulOps = Seq(MatrixInstOp.MMACCU_W_B, MatrixInstOp.MMACCUS_W_B,

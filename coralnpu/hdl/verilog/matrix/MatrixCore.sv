@@ -10,7 +10,8 @@
 
 
 module MatrixCore #(
-    parameter int ROB_AGE_W = 7
+    parameter int ROB_AGE_W = 7,
+    parameter logic [19:0] DTCM_BASE = 20'h10000
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -64,14 +65,14 @@ module MatrixCore #(
     output logic         xmsat_set_valid_o,
     output logic         xmsat_set_bits_o,
 
-    // Independent DTCM ports; addresses select local 64-byte rows [17:6].
-    // Hold requests until valid && ready; reads return next cycle without rready.
+    // DTCM 读接口, 用于 Matrix Load
     output logic         dtcm_read_valid_o,
     input  logic         dtcm_read_ready_i,
     output logic [11:0]  dtcm_read_addr_o,
     input  logic         dtcm_rvalid_i,
     input  logic [511:0] dtcm_rdata_i,
     
+    // DTCM 写接口, 用于 Matrix Store
     output logic         dtcm_write_valid_o,
     input  logic         dtcm_write_ready_i,
     output logic [11:0]  dtcm_write_addr_o,
@@ -123,7 +124,6 @@ module MatrixCore #(
     // MatrixMemOp 编码必须与 MatrixInterface.scala 中的 ChiselEnum 顺序一致。
     localparam logic [3:0] MEM_LD_A      = 4'd0;
     localparam logic [3:0] MEM_LD_B      = 4'd1;
-    localparam logic [3:0] MEM_LD_C      = 4'd2;
     localparam logic [3:0] MEM_ST_A      = 4'd3;
     localparam logic [3:0] MEM_ST_B      = 4'd4;
     localparam logic [3:0] MEM_ST_C      = 4'd5;
@@ -131,7 +131,6 @@ module MatrixCore #(
     localparam logic [3:0] MEM_ST_WHOLE  = 4'd7;
     localparam logic [3:0] MEM_LD_AT     = 4'd8;
     localparam logic [3:0] MEM_LD_BT     = 4'd9;
-    localparam logic [3:0] MEM_LD_CT     = 4'd10;
     localparam logic [3:0] MEM_ST_AT     = 4'd11;
     localparam logic [3:0] MEM_ST_BT     = 4'd12;
     localparam logic [3:0] MEM_ST_CT     = 4'd13;
@@ -152,9 +151,6 @@ module MatrixCore #(
     logic [5:0]                     dma_ab_wr_row_w;
     logic [511:0]                   dma_ab_wr_data_w;
     logic                           dma_ab_wr_dst_sel_w;
-    logic                           dma_c_wr_en_w;
-    logic                           dma_c_wr_half_w;
-    logic                           dma_c_wr_nblock_w;
     logic                           dma_ab_matrix_wr_en_w;
     logic                           dma_ab_scale_wr_en_w;
 
@@ -292,7 +288,7 @@ module MatrixCore #(
         mem_stride_w  = mem_stride_i;
 
         case (mem_op_i)
-            MEM_LD_A, MEM_LD_B, MEM_LD_C, MEM_LD_CT: begin end
+            MEM_LD_A, MEM_LD_B: begin end
             MEM_ST_A, MEM_ST_B, MEM_ST_C,
             MEM_ST_AT, MEM_ST_BT, MEM_ST_CT: begin
                 mem_dir_w = 1'b1;
@@ -398,12 +394,13 @@ module MatrixCore #(
         .wr_addr_i          ( pe_rd_write_addr_w        ),
         .wr_nblock_i        ( pe_rd_write_nblock_w      ),
         .wr_data_i          ( pe_result_data_w          ),
-        .dma_wr_en_i        ( dma_c_wr_en_w             ),
-        .dma_wr_reg_i       ( dma_ab_wr_reg_w           ),
-        .dma_wr_addr_i      ( dma_ab_wr_row_w           ),
-        .dma_wr_nblock_i    ( dma_c_wr_nblock_w         ),
-        .dma_wr_half_i      ( dma_c_wr_half_w           ),
-        .dma_wr_data_i      ( dma_ab_wr_data_w          ),
+        // C 由 ZERO 初始化，再由计算通路累加，不再从 DTCM 加载。
+        .dma_wr_en_i        ( 1'b0                     ),
+        .dma_wr_reg_i       ( 2'b0                     ),
+        .dma_wr_addr_i      ( 6'b0                     ),
+        .dma_wr_nblock_i    ( 1'b0                     ),
+        .dma_wr_half_i      ( 1'b0                     ),
+        .dma_wr_data_i      ( 512'b0                   ),
         .dma_rd_en_i        ( dma_c_rd_en_w             ),
         .dma_rd_reg_i       ( dma_c_rd_reg_w            ),
         .dma_rd_addr_i      ( dma_c_rd_addr_w           ),
@@ -419,13 +416,21 @@ module MatrixCore #(
         .rd_data_o          ( pe_rd_data_w              )
     );
 
-    // Interface wiring is in place; DMA request generation will be added next.
-    assign dtcm_read_valid_o = 1'b0;
-    assign dtcm_read_addr_o = 12'b0;
+    // STORE will move to DTCM in a separate step.
     assign dtcm_write_valid_o = 1'b0;
     assign dtcm_write_addr_o = 12'b0;
     assign dtcm_write_data_o = 512'b0;
     assign dtcm_write_mask_o = 64'b0;
+
+    // Retain the external AXI bundle until STORE migration is complete.
+    // Matrix LOAD no longer generates any AXI read traffic.
+    assign m_axi_arvalid_o = 1'b0;
+    assign m_axi_arid_o = '0;
+    assign m_axi_araddr_o = '0;
+    assign m_axi_arlen_o = '0;
+    assign m_axi_arsize_o = 3'd6;
+    assign m_axi_arburst_o = 2'b01;
+    assign m_axi_rready_o = 1'b0;
 
     assign m_axi_awvalid_o = dma_m_axi_awvalid_w;
     assign m_axi_awid_o    = dma_m_axi_awid_w;
@@ -439,14 +444,14 @@ module MatrixCore #(
     assign m_axi_wlast_o   = dma_m_axi_wlast_w;
     assign m_axi_bready_o  = dma_m_axi_bready_w;
 
-    // DMA 共享 512-bit 数据、reg 和 row，分别使能 AB/scale 或 C 写口。
-    MatrixDma #(.ROB_AGE_W(ROB_AGE_W)) dma (
+    // LOAD 的 512-bit 写口仅用于 AB data/scale；C 不再接受 DMA 写入。
+    MatrixDma #(.ROB_AGE_W(ROB_AGE_W), .DTCM_BASE(DTCM_BASE)) dma (
         .clk                    (clk                    ),
         .rst_n                  (rst_n                  ),
         .mem_valid_i            (dma_mem_valid_w        ),
         .mem_ready_o            (dma_mem_ready_w        ),
         .mem_store_i            (dma_mem_store_w        ),
-        .mem_rob_age_i               (mem_rob_age_i               ),
+        .mem_rob_age_i          (mem_rob_age_i          ),
         .mem_reg_i              (mem_reg_i              ),
         .mem_ab_scale_sel_i     (mem_ab_scale_sel_w     ),
         .mem_elem_bytes_i       (mem_elem_bytes_w       ),
@@ -466,29 +471,18 @@ module MatrixCore #(
         .done_valid_o           (dma_done_valid_w       ),
         .done_illegal_o         (dma_done_illegal_w     ),
         .done_fault_o           (dma_done_fault_w       ),
-        .done_rob_age_o              (dma_done_rob_age_w          ),
+        .done_rob_age_o         (dma_done_rob_age_w     ),
         .done_fault_addr_o      (dma_done_fault_addr_w  ),
         .ab_wr_en_o             (dma_ab_wr_en_w         ),
         .ab_wr_reg_o            (dma_ab_wr_reg_w        ),
         .ab_wr_row_o            (dma_ab_wr_row_w        ),
         .ab_wr_data_o           (dma_ab_wr_data_w       ),
         .ab_wr_dst_sel_o        (dma_ab_wr_dst_sel_w    ),
-        .c_wr_en_o              (dma_c_wr_en_w          ),
-        .c_wr_half_o            (dma_c_wr_half_w        ),
-        .c_wr_nblock_o          (dma_c_wr_nblock_w      ),
-        .m_axi_arvalid_o        (m_axi_arvalid_o        ),
-        .m_axi_arready_i        (m_axi_arready_i        ),
-        .m_axi_arid_o           (m_axi_arid_o           ),
-        .m_axi_araddr_o         (m_axi_araddr_o         ),
-        .m_axi_arlen_o          (m_axi_arlen_o          ),
-        .m_axi_arsize_o         (m_axi_arsize_o         ),
-        .m_axi_arburst_o        (m_axi_arburst_o        ),
-        .m_axi_rvalid_i         (m_axi_rvalid_i         ),
-        .m_axi_rready_o         (m_axi_rready_o         ),
-        .m_axi_rid_i            (m_axi_rid_i            ),
-        .m_axi_rdata_i          (m_axi_rdata_i          ),
-        .m_axi_rresp_i          (m_axi_rresp_i          ),
-        .m_axi_rlast_i          (m_axi_rlast_i          ),
+        .dtcm_read_valid_o      (dtcm_read_valid_o      ),
+        .dtcm_read_ready_i      (dtcm_read_ready_i      ),
+        .dtcm_read_addr_o       (dtcm_read_addr_o       ),
+        .dtcm_rvalid_i          (dtcm_rvalid_i          ),
+        .dtcm_rdata_i           (dtcm_rdata_i           ),
         .m_axi_awvalid_o        (dma_m_axi_awvalid_w    ),
         .m_axi_awready_i        (m_axi_awready_i        ),
         .m_axi_awid_o           (dma_m_axi_awid_w       ),
@@ -564,12 +558,12 @@ module MatrixCore #(
         .rd_read_valid_o        ( pe_rd_read_valid_w            ),
         .cmd_busy_o             (                               ),
         .matmul_finish_o        (                               ),
-        .cmd_rob_age_i               ( matmul_rob_age_i                   ),
+        .cmd_rob_age_i          ( matmul_rob_age_i              ),
         .cmd_ready_o            ( pe_ready_w                    ),
         .busy_o                 ( pe_busy_w                     ),
         .done_valid_o           ( pe_done_valid_w               ),
         .done_ready_i           ( !dma_done_valid_w             ),
-        .done_rob_age_o              ( pe_done_rob_age_w                  ),
+        .done_rob_age_o         ( pe_done_rob_age_w             ),
         .pe_array_o             ( pe_result_data_w              )
     );
 

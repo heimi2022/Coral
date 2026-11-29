@@ -2,10 +2,11 @@ package coralnpu.matrix
 
 import chisel3._
 import chisel3.util.HasBlackBoxResource
-import coralnpu.{Parameters, RobAge}
+import coralnpu.{CoralMemoryMap, Parameters, RobAge}
 import bus.AxiMasterIO
 class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
-    "ROB_AGE_W" -> (new RobAge(p)).getWidth))
+    "ROB_AGE_W" -> (new RobAge(p)).getWidth,
+    "DTCM_BASE" -> CoralMemoryMap(p.itcmSizeKBytes, p.dtcmSizeKBytes).dtcmBase))
     with HasBlackBoxResource {
   override def desiredName: String = "MatrixCore"
   private val robAgeBits = (new RobAge(p)).getWidth
@@ -64,7 +65,7 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     val dtcm_write_data_o = Output(UInt(512.W))
     val dtcm_write_mask_o = Output(UInt(64.W))
 
-    // MatrixDma 使用独立的 512-bit AXI master 访问 DDR。
+    // STORE 暂时保留 512-bit AXI；LOAD 已改用 DTCM，AXI 读口不再发请求。
     val m_axi_arvalid_o = Output(Bool())
     val m_axi_arready_i = Input(Bool())
     val m_axi_arid_o = Output(UInt(1.W))
@@ -108,7 +109,7 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
   addResource("hdl/verilog/matrix/MatrixReadDataProcess.sv")
   addResource("hdl/verilog/matrix/MatrixCore.sv")
   Seq(
-    "MatrixDmaLoad.sv", "AxiReadBurstCtrl.sv", "fifo.sv",
+    "MatrixDmaLoad.sv", "fifo.sv",
     "ABMatrixReg.sv", "ABScaleReg.sv", "CMatrixReg.sv",
     "pe_ctrl.sv", "matmul_tiling.sv", "pe_array.sv", "pe_ws.sv",
     "FPPA.sv", "accumulaters.sv", "fp32_add.sv", "DW01_add.sv",
@@ -180,8 +181,7 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   io.dtcm.write.bits.mask := matrixCore.io.dtcm_write_mask_o
   matrixCore.io.dtcm_write_ready_i := io.dtcm.write.ready
 
-  // Keep the matrix DMA as a separate 512-bit AXI master.  The scalar/RVV
-  // master may use a different width and is arbitrated elsewhere.
+  // STORE retains its separate AXI master until the write-path migration.
   io.axi.write.addr.valid := matrixCore.io.m_axi_awvalid_o
   io.axi.write.addr.bits.addr := matrixCore.io.m_axi_awaddr_o
   io.axi.write.addr.bits.prot := 0.U

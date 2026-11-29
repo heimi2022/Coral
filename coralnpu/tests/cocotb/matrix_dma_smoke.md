@@ -1,9 +1,16 @@
 # CPU Matrix C DMA Smoke Test
 
-The separate [cross-LOAD overlap regression](../../doc/matrix_dma_load_overlap.md)
-checks the DMA request/receive pipeline directly, including fault draining and
-reset. Run it with `bash tests/cocotb/run_matrix_dma_load_overlap.sh` (Icarus
-Verilog required). It does not replace the CPU-level tests below.
+Matrix LOAD now reads DTCM; STORE temporarily retains AXI. The CPU tests below
+describe the previous AXI-source setup and need migration before running on
+the current design. Current standalone regressions (Icarus Verilog required):
+
+```bash
+bash tests/cocotb/run_matrix_dma_dtcm_load.sh
+bash tests/cocotb/run_matrix_core_dtcm_load.sh
+```
+
+The [previous cross-LOAD design notes](../../doc/matrix_dma_load_overlap.md)
+are retained as history. Its old runner forwards to the DTCM LOAD regression.
 
 From the coralnpu repository, run:
 

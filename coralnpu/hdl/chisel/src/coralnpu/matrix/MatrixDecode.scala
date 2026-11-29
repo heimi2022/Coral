@@ -62,11 +62,9 @@ class MatrixInstruction extends Bundle {
     isMemory() &&
       ((memOp === MatrixMemOp.LD_A) ||
        (memOp === MatrixMemOp.LD_B) ||
-       (memOp === MatrixMemOp.LD_C) ||
        (memOp === MatrixMemOp.LD_WHOLE) ||
        (memOp === MatrixMemOp.LD_AT) ||
-       (memOp === MatrixMemOp.LD_BT) ||
-       (memOp === MatrixMemOp.LD_CT))
+       (memOp === MatrixMemOp.LD_BT))
   }
 
   def isStore(): Bool = {
@@ -91,13 +89,11 @@ object MatrixDecode {
         instruction.memOp := op
         instruction.md := reg
         val mask = UIntToOH(reg(1, 0), 4)
-        val isC = op.isOneOf(MatrixMemOp.LD_C, MatrixMemOp.ST_C,
-            MatrixMemOp.LD_CT, MatrixMemOp.ST_CT)
+        val isC = op.isOneOf(MatrixMemOp.ST_C, MatrixMemOp.ST_CT)
         val isScale = op.isOneOf(MatrixMemOp.LD_AT, MatrixMemOp.ST_AT,
             MatrixMemOp.LD_BT, MatrixMemOp.ST_BT)
         when(isC) {
             instruction.readC := Mux(instruction.isStore(), mask, 0.U)
-            instruction.writeC := Mux(instruction.isLoad(), mask, 0.U)
         }.elsewhen(isScale) {
             instruction.readAbScale := Mux(instruction.isStore(), mask, 0.U)
             instruction.writeAbScale := Mux(instruction.isLoad(), mask, 0.U)
@@ -125,8 +121,7 @@ object MatrixDecode {
                 shape.rows := tile.k
                 shape.cols := tile.n
             }
-            is(MatrixMemOp.LD_C, MatrixMemOp.ST_C,
-               MatrixMemOp.LD_CT, MatrixMemOp.ST_CT) {
+            is(MatrixMemOp.ST_C, MatrixMemOp.ST_CT) {
                 shape.rows := tile.m
                 shape.cols := tile.n
             }
@@ -174,8 +169,11 @@ object MatrixDecode {
         val matmul = mulMatches.map(_._1).reduce(_ || _)
 
         // 访存编码
+        // LOAD 只允许 AB/data/scale；C 由 ZERO 初始化后在计算通路中累加。
+        val loadC = !inst(25) && (inst(31, 28) === 2.U ||
+            inst(31, 28) === 6.U || (inst(31, 28) === 3.U && d.md(2)))
         val memory = inst === BitPat("b????_01_?_?????_?????_000_??_???_0101011") &&
-                     inst(31, 28) <= 6.U
+                     inst(31, 28) <= 6.U && !loadC
         val memoryOps = Seq(
             (MatrixMemOp.LD_A,      MatrixMemOp.ST_A    ),
             (MatrixMemOp.LD_B,      MatrixMemOp.ST_B    ),
@@ -215,7 +213,6 @@ object MatrixDecode {
             val regMask = UIntToOH(d.md(1, 0), 4)
             when (isC) {
                 d.readC := Mux(inst(25), regMask, 0.U)
-                d.writeC := Mux(inst(25), 0.U, regMask)
             }.elsewhen (isScale) {
                 d.readAbScale := Mux(inst(25), regMask, 0.U)
                 d.writeAbScale := Mux(inst(25), 0.U, regMask)

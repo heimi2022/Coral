@@ -4,6 +4,7 @@ module MatrixDma #(
     parameter int AXI_DATA_W = 512,
     parameter int AXI_ID_W   = 1,
     parameter int REG_IDX_W  = 2,
+    parameter logic [19:0] DTCM_BASE = 20'h10000,
     parameter int WRITE_OUTSTANDING_DEPTH = 4
 ) (
     input  logic                     clk,
@@ -13,7 +14,7 @@ module MatrixDma #(
     input  logic                     mem_valid_i,
     output logic                     mem_ready_o,
     input  logic                     mem_store_i,
-    input  logic [ROB_AGE_W-1:0]              mem_rob_age_i,
+    input  logic [ROB_AGE_W-1:0]     mem_rob_age_i,
     input  logic [2:0]               mem_reg_i,
     input  logic                     mem_ab_scale_sel_i, // 0: AB matrix, 1: AB scale
     input  logic [1:0]               mem_elem_bytes_i,
@@ -36,7 +37,7 @@ module MatrixDma #(
     output logic                     done_valid_o,
     output logic                     done_illegal_o,
     output logic                     done_fault_o,
-    output logic [ROB_AGE_W-1:0]              done_rob_age_o,
+    output logic [ROB_AGE_W-1:0]     done_rob_age_o,
     output logic [31:0]              done_fault_addr_o,
 
     // AB 数据/scale 寄存器整行写口。
@@ -45,26 +46,13 @@ module MatrixDma #(
     output logic [5:0]               ab_wr_row_o,
     output logic [AXI_DATA_W-1:0]    ab_wr_data_o,
     output logic                     ab_wr_dst_sel_o,
-    output logic                     c_wr_en_o,
-    output logic                     c_wr_half_o,
-    output logic                     c_wr_nblock_o,
 
-    // DDR AXI master read address channel。
-    output logic                     m_axi_arvalid_o,
-    input  logic                     m_axi_arready_i,
-    output logic [AXI_ID_W-1:0]      m_axi_arid_o,
-    output logic [AXI_ADDR_W-1:0]    m_axi_araddr_o,
-    output logic [7:0]               m_axi_arlen_o,
-    output logic [2:0]               m_axi_arsize_o,
-    output logic [1:0]               m_axi_arburst_o,
-
-    // DDR AXI master read data channel。
-    input  logic                     m_axi_rvalid_i,
-    output logic                     m_axi_rready_o,
-    input  logic [AXI_ID_W-1:0]      m_axi_rid_i,
-    input  logic [AXI_DATA_W-1:0]    m_axi_rdata_i,
-    input  logic [1:0]               m_axi_rresp_i,
-    input  logic                     m_axi_rlast_i,
+    // LOAD uses the local DTCM read port; STORE retains AXI for now.
+    output logic                     dtcm_read_valid_o,
+    input  logic                     dtcm_read_ready_i,
+    output logic [11:0]              dtcm_read_addr_o,
+    input  logic                     dtcm_rvalid_i,
+    input  logic [511:0]             dtcm_rdata_i,
 
     // DDR AXI master write channels.
     output logic                     m_axi_awvalid_o,
@@ -87,16 +75,13 @@ module MatrixDma #(
 
     localparam int LOAD_CMD_QUEUE_DEPTH = 3;
 
-    // AXI 读返回错误由 MatrixDmaLoad 汇报为 fault；对 MatrixCore 来说，
-    // 这类 DMA 完成属于 illegal/error 完成，必须透传到 done_illegal_o。
+    // Only the remaining AXI STORE path can report a bus fault.
     assign done_illegal_o = done_fault_o;
 
     logic load_mem_ready_w;
     logic load_busy_w;
     logic load_done_valid_w;
-    logic load_done_fault_w;
     logic [ROB_AGE_W-1:0] load_done_rob_age_w;
-    logic [31:0] load_done_fault_addr_w;
     logic store_mem_ready_w;
     logic store_busy_w;
     logic store_done_valid_w;
@@ -132,9 +117,9 @@ module MatrixDma #(
     // LOAD completion is a pulse and cannot be stalled. Retain STORE
     // completion until the shared port is free; block new stores meanwhile.
     assign done_valid_o = load_done_valid_w || store_done_pending_q;
-    assign done_fault_o = done_valid_o && (load_done_valid_w ? load_done_fault_w : store_fault_q);
+    assign done_fault_o = done_valid_o && !load_done_valid_w && store_fault_q;
     assign done_rob_age_o = load_done_valid_w ? load_done_rob_age_w : store_rob_age_q;
-    assign done_fault_addr_o = load_done_valid_w ? load_done_fault_addr_w : store_fault_addr_q;
+    assign done_fault_addr_o = load_done_valid_w ? 32'b0 : store_fault_addr_q;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             store_done_pending_q <= 1'b0;
@@ -166,52 +151,35 @@ module MatrixDma #(
 
     MatrixDmaLoad #(
         .ROB_AGE_W              ( ROB_AGE_W            ),
-        .AXI_ADDR               ( AXI_ADDR_W           ),
-        .AXI_DATA               ( AXI_DATA_W           ),
-        .AXI_ID                 ( AXI_ID_W             ),
         .REG_IDX                ( REG_IDX_W            ),
-            .ROW_BYTE_W             ( 9                    ),
         .CMD_QUEUE_DEPTH        ( LOAD_CMD_QUEUE_DEPTH ),
-        .READ_OUTSTANDING_DEPTH ( 16                   )
+        .DTCM_BASE              ( DTCM_BASE            )
     ) u_matrix_dma_load (
         .clk              ( clk                    ),
         .rst_n            ( rst_n                  ),
         .mem_valid_i      ( mem_valid_i && !mem_store_i ),
         .mem_ready_o      ( load_mem_ready_w       ),
-        .mem_rob_age_i         ( mem_rob_age_i               ),
-        .mem_reg_i        ( mem_reg_i              ),
+        .mem_rob_age_i    ( mem_rob_age_i          ),
+        .mem_reg_i        ( mem_reg_i[REG_IDX_W-1:0] ),
         .mem_ab_scale_sel_i ( mem_ab_scale_sel_i   ),
         .mem_elem_bytes_i ( mem_elem_bytes_i       ),
-        .mem_base_i       ( mem_base_i             ),
-        .mem_stride_i     ( mem_stride_i           ),
+        .mem_base_i       ( mem_base_i[19:0]       ),
+        .mem_stride_i     ( mem_stride_i[15:0]     ),
         .mem_rows_i       ( mem_rows_i             ),
         .mem_cols_i       ( mem_cols_i             ),
         .busy_o           ( load_busy_w             ),
         .done_valid_o     ( load_done_valid_w       ),
-        .done_fault_o     ( load_done_fault_w       ),
-        .done_rob_age_o        ( load_done_rob_age_w          ),
-        .done_fault_addr_o( load_done_fault_addr_w  ),
+        .done_rob_age_o   ( load_done_rob_age_w    ),
         .ab_wr_en_o       ( ab_wr_en_o             ),
         .ab_wr_reg_o      ( ab_wr_reg_o            ),
         .ab_wr_row_o      ( ab_wr_row_o            ),
         .ab_wr_data_o     ( ab_wr_data_o           ),
         .ab_wr_dst_sel_o  ( ab_wr_dst_sel_o        ),
-        .c_wr_en_o        ( c_wr_en_o              ),
-        .c_wr_half_o      ( c_wr_half_o            ),
-        .c_wr_nblock_o    ( c_wr_nblock_o          ),
-        .m_axi_arvalid_o  ( m_axi_arvalid_o        ),
-        .m_axi_arready_i  ( m_axi_arready_i        ),
-        .m_axi_arid_o     ( m_axi_arid_o           ),
-        .m_axi_araddr_o   ( m_axi_araddr_o         ),
-        .m_axi_arlen_o    ( m_axi_arlen_o          ),
-        .m_axi_arsize_o   ( m_axi_arsize_o         ),
-        .m_axi_arburst_o  ( m_axi_arburst_o        ),
-        .m_axi_rvalid_i   ( m_axi_rvalid_i         ),
-        .m_axi_rready_o   ( m_axi_rready_o         ),
-        .m_axi_rid_i      ( m_axi_rid_i            ),
-        .m_axi_rdata_i    ( m_axi_rdata_i          ),
-        .m_axi_rresp_i    ( m_axi_rresp_i          ),
-        .m_axi_rlast_i    ( m_axi_rlast_i          )
+        .dtcm_read_valid_o ( dtcm_read_valid_o     ),
+        .dtcm_read_ready_i ( dtcm_read_ready_i     ),
+        .dtcm_read_addr_o  ( dtcm_read_addr_o      ),
+        .dtcm_rvalid_i     ( dtcm_rvalid_i         ),
+        .dtcm_rdata_i      ( dtcm_rdata_i          )
     );
 
     // 矩阵读延迟固定一拍；来源跟随请求锁存，不能使用已切换的下一段上下文。

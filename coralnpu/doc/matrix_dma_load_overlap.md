@@ -1,5 +1,30 @@
 # DMA 跨 LOAD 请求流水化
 
+> 本文以下内容记录旧 AXI LOAD 实现，已经由 DTCM LOAD 替换。
+> 当前每次执行一条 LOAD，命令 FIFO 深度为 3，RobAge 随命令保存；
+> 软件保证 base 和 stride 均为 64B 对齐，且 stride 不小于有效行宽。
+> LOAD 仅支持 A/B data、scale 和 A/B whole-register；不再支持 C/CT 或 C whole-register LOAD。
+> 软件保证行数非零、每行有效字节数为 1~64；每个矩阵行只发一次 64B 读取。
+> C 使用 ZERO 初始化，经 MATMUL 累加后仍可 STORE。
+> 请求按 DTCM 握手推进，返回延迟固定一拍，使用单级 64B 数据流水寄存器。
+> 矩阵写口无反压，可在写出旧数据的同一拍接收下一份返回，无需槽位预订。
+> 各矩阵行独立读取，尾块补零，不再做字节移位或跨行拼接；没有 AXI burst、
+> outstanding、4KB 拆分或读错误排空。完成以最后一次矩阵寄存器写入为准。
+>
+> 当前独立验证入口：`bash tests/cocotb/run_matrix_dma_dtcm_load.sh`。
+> 原 `run_matrix_dma_load_overlap.sh` 转发到该入口。
+> MatrixCore 与实际 DTCM 的集成验证入口：
+> `bash tests/cocotb/run_matrix_core_dtcm_load.sh`。
+> 本次 64B 对齐和单级数据流水简化尚未运行测试；现有测试中的非对齐、短 stride 等场景
+> 以及 Load C、零尺寸场景需要按新软件约定调整后再运行，先前通过结果不能代表当前版本。
+> 下文 CPU/DDR 测试使用旧 AXI 数据源，需要迁移后才能验证当前实现。
+
+当前待办：等 LOAD/STORE 全部迁移到 DTCM 后，处理共享完成出口的
+STORE 暂存覆盖问题。已有一条 STORE 完成等待上报时，如果 LOAD
+占用出口且另一条 STORE 同时完成，单项暂存会覆盖前一条 STORE。
+本次保留原仲裁逻辑；该覆盖行为已做隔离验证，尚未完成合法命令的
+端到端复现。
+
 ## 行为
 
 `MatrixDmaLoad` 的请求发射与返回写入分别按命令顺序推进。上一条
