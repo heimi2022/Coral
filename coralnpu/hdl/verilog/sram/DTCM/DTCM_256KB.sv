@@ -74,7 +74,7 @@ module DTCM_256KB #(
                 request1_unit[unit_idx], request0_unit[unit_idx]};
             logic [2:0] grants;
             // Skip inactive ports in cyclic order; each unit grants at most one.
-            always_comb begin
+            always @* begin
                 case (next_port)
                     2'd0: grants = requests[0] ? 3'b001 :
                         requests[1] ? 3'b010 : requests[2] ? 3'b100 : 3'b000;

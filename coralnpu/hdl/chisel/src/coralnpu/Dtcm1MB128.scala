@@ -4,12 +4,13 @@ import chisel3._
 import chisel3.util._
 
 // Adapts the existing 128-bit SRAM word interface to one 16-byte bank of the
-// 64-byte-row macro. Address is a 16-byte-word index within the 256 KiB DTCM.
-class Dtcm256KB128 extends Module {
+// 64-byte-row macro. Address is a 16-byte-word index within the 1 MiB matrix
+// region plus the scalar-only extension.
+class Dtcm1MB128 extends Module {
   val io = IO(new Bundle {
     val enable = Input(Bool())
     val write = Input(Bool())
-    val address = Input(UInt(14.W))
+    val address = Input(UInt(17.W))
     val writeData = Input(UInt(128.W))
     val writeMask = Input(UInt(16.W))
     val readData = Output(UInt(128.W))
@@ -17,7 +18,7 @@ class Dtcm256KB128 extends Module {
     val sram = new Bundle {
       val write = Output(Bool())
       val bankEnable = Output(UInt(4.W))
-      val addr = Output(UInt(12.W))
+      val addr = Output(UInt(15.W))
       val wdata = Output(UInt(512.W))
       val wmask = Output(UInt(64.W))
       val rdata = Input(UInt(512.W))
@@ -38,7 +39,7 @@ class Dtcm256KB128 extends Module {
 
   io.sram.write := io.write
   io.sram.bankEnable := bankEnable
-  io.sram.addr := io.address(13, 2)
+  io.sram.addr := io.address(16, 2)
   io.sram.wdata := Cat((0 until 4).reverse.map(i => writeLanes(i)))
   io.sram.wmask := Cat((0 until 4).reverse.map(i => maskLanes(i)))
 

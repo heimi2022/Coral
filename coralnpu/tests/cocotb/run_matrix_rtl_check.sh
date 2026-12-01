@@ -9,7 +9,7 @@ mkdir -p "$log_dir"
 printf '%s\n' '[1/3] Generate matrix-enabled subsystem'
 bazel build //hdl/chisel/src/soc:coralnpu_chisel_subsystem_cc_library_emit_verilog "$@" 2>&1 | tee "$log_dir/generate.log"
 rtl="$repo_dir/bazel-bin/hdl/chisel/src/soc/CoralNPUChiselSubsystem.sv"
-printf '%s\n' '[2/3] Check generated AXI ports and matrix modules'
+printf '%s\n' '[2/3] Check removal of matrix AXI ports and generated matrix modules'
 python3 tests/cocotb/check_matrix_rtl.py "$rtl" | tee "$log_dir/ports.log"
 
 printf '%s\n' '[3/3] Verilator hierarchy and connection lint'

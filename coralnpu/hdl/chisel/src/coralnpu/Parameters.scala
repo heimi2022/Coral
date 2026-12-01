@@ -26,7 +26,7 @@ object MemoryRegionType extends ChiselEnum {
 }
 
 object CoralMemoryMap {
-    val AddressBits = 20
+    val AddressBits = 21
     val AddressSpaceBytes = 1 << AddressBits
     val DefaultPeripheralBase = 0x00030000
 
@@ -49,8 +49,8 @@ object CoralMemoryMap {
         val itcmBytes = itcmKBytes * 1024
         val dtcmBytes = dtcmKBytes * 1024
         require(itcmBytes > 0 && dtcmBytes > 0)
-        require(dtcmBytes <= 512 * 1024,
-            "DTCM must not exceed 512 KiB in the 20-bit memory map")
+        require(dtcmBytes <= 2 * 1024 * 1024,
+            "DTCM must fit in the 21-bit local memory map")
 
         val dtcmBase = alignUp(math.max(0x00010000, itcmBytes), 0x00010000)
         val dtcmEnd = dtcmBase + dtcmBytes
@@ -60,7 +60,7 @@ object CoralMemoryMap {
         val dmaBase = uartBase + 0x1000
         val ddrCtrlBase = dmaBase + 0x1000
         require(ddrCtrlBase + 0x1000 <= AddressSpaceBytes,
-            "Configured ITCM and DTCM do not leave room for all devices in the 20-bit map")
+            "Configured ITCM and DTCM do not leave room for all devices in the 21-bit map")
 
         Layout(0, itcmBytes, dtcmBase, dtcmBytes, peripheralBase,
             romBase, uartBase, dmaBase, ddrCtrlBase)
@@ -94,7 +94,7 @@ object MemoryRegions {
 
 object Parameters {
     val itcmSizeKBytesDefault = 8     // default itcm size for current IP design
-    val dtcmSizeKBytesDefault = 256   // capacity of the DTCM SRAM macro assembly
+    val dtcmSizeKBytesDefault = 1088  // 1 MiB matrix + 64 KiB reserved for LSU
     def apply(): Parameters = {
         return new Parameters()
     }
@@ -212,7 +212,6 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
 
     // MatrixDma 使用独立的 512-bit AXI 数据通路，与 CPU/RVV 的 AXI2
     // 数据宽度以及矩阵 direct dmem 接口相互独立。
-    val matrixAxiDataBits = 512
 
     // If set, itcmMemoryFile should contain a path to a Verilog mem file.
     // NB: Only used by CoreAxi

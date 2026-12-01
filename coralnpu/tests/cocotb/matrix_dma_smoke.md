@@ -1,18 +1,45 @@
 # CPU Matrix C DMA Smoke Test
 
-Matrix LOAD now reads DTCM; STORE temporarily retains AXI. The CPU tests below
-describe the previous AXI-source setup and need migration before running on
-the current design. Current standalone regressions (Icarus Verilog required):
+Matrix LOAD and C STORE now use separate DTCM ports. Current standalone
+regressions require Icarus Verilog:
 
 ```bash
+bash tests/cocotb/run_matrix_dma_done.sh
 bash tests/cocotb/run_matrix_dma_dtcm_load.sh
 bash tests/cocotb/run_matrix_core_dtcm_load.sh
+bash tests/cocotb/run_matrix_dma_dtcm_store.sh
+bash tests/cocotb/run_matrix_core_dtcm_store.sh
 ```
+
+The completion test checks Store completion backpressure with a queued command,
+and simultaneous Load/Store completion with Load selected first and Store
+reported on the next cycle. The standalone Load test also stalls its completion
+output while subsequent commands wait in its FIFO.
+
+The DTCM Store test checks two queued C Store commands, 64B line addressing,
+per-byte tail masks, C-format-to-FP32 conversion, write backpressure, and
+completion ages, plus the 64-row boundary. It also checks a 64 x 64 FP32
+Store through the synchronous C response and format-conversion stage: all
+256 writes must be consecutive when DTCM stays ready. Periodic stalls and a
+40-cycle pause check payload stability, ordering and the three-block credit
+limit. The MatrixCore Store integration
+test initializes the real C SRAM through its compute write port and checks
+real DTCM readback, N blocks, tail masks and write arbitration. Software must
+provide 64B-aligned base and stride values.
+
+`run_matrix_dma_smoke.sh` runs these current regressions. The CPU tests below
+still describe the previous AXI Store destination and must be migrated before
+they can validate the DTCM Store path.
 
 The [previous cross-LOAD design notes](../../doc/matrix_dma_load_overlap.md)
 are retained as history. Its old runner forwards to the DTCM LOAD regression.
 
-From the coralnpu repository, run:
+## Legacy AXI CPU Tests
+
+The following documentation records the former AXI-based CPU tests. Do not run
+these targets as validation of the current DTCM Store implementation.
+
+From the coralnpu repository, the old entry point was:
 
 ```bash
 bash tests/cocotb/run_matrix_dma_smoke.sh

@@ -15,7 +15,6 @@
 package coralnpu
 
 import chisel3._
-import bus.AxiMasterIO
 
 import java.io.{File, FileOutputStream}
 import java.util.zip._
@@ -56,8 +55,6 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
 
         // Independent 64-byte matrix DTCM read and write paths.
         val matrixDtcm = Option.when(p.enableMatrix)(new MatrixDtcmIO)
-        // Dedicated 512-bit AXI master for MatrixDma DDR accesses.
-        val matrixAxi = Option.when(p.enableMatrix)(new AxiMasterIO(32, p.matrixAxiDataBits, 1))
 
         val iflush = new IFlushIO(p)
         val dflush = new DFlushIO(p)
@@ -75,7 +72,6 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
     if (p.enableMatrix) {
         matrixCore.get.io.core <> score.io.matrixcore.get
         io.matrixDtcm.get <> matrixCore.get.io.dtcm
-        io.matrixAxi.get <> matrixCore.get.io.axi
     }
 
     // ---------------------------------------------------------------------------

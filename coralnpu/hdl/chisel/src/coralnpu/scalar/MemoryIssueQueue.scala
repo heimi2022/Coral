@@ -9,7 +9,7 @@ import coralnpu.matrix.MatrixMemShape
 object LsuMemoryOrderRange {
     def apply(uop: LsuUOp, p: Parameters): MemoryOrderRequest = {
         val request = Wire(new MemoryOrderRequest(p))
-        val addressBits = MemoryOrderTracker.AddressBits    // 20
+        val addressBits = MemoryOrderTracker.AddressBits
         // 识别访存类型
         val isVector = LsuOp.isVector(uop.op)
         val isIndexed = LsuOp.isIndexedVector(uop.op)
@@ -21,7 +21,7 @@ object LsuMemoryOrderRange {
             uop.op.isOneOf(LsuOp.LH, LsuOp.LHU, LsuOp.SH) -> 2.U,
             uop.op.isOneOf(LsuOp.LW, LsuOp.SW, LsuOp.FLOAT) -> 4.U,
         ))
-        // 软件约束保证有效访存包络不跨越 Tracker 的 20 位地址空间。
+        // 软件约束保证有效访存包络不跨越 Tracker 的本地地址空间。
         val scalarStart = uop.addr(addressBits - 1, 0)
         val scalarEnd = scalarStart + (scalarBytes - 1.U)
 
@@ -89,8 +89,8 @@ object MatrixMemoryOrderRange {
         val spanProduct = rows * stride          // 24 bits
         val span = spanProduct(addressBits - 1, 0)
         // Software guarantees stride >= rowBytes and that this conservative
-        // endpoint fits the 20-bit address space. Truncate before the adder.
-        val rangeEnd = entry.addr + span         // 20-bit addition
+        // endpoint fits the local address space. Truncate before the adder.
+        val rangeEnd = entry.addr + span
 
         request.robAge := entry.robAge
         request.isStore := entry.store

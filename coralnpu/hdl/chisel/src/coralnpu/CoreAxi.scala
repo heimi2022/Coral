@@ -30,9 +30,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         // ITCM, DTCM, CSR
         val axi_slave = Flipped(new AxiMasterIO(p.axi2AddrBits, p.axi2DataBits, p.axi2IdBits))
         val axi_master = new AxiMasterIO(p.axi2AddrBits, p.axi2DataBits, p.axi2IdBits)
-        // MatrixDma uses a dedicated 512-bit AXI master because matrix
-        // register beats are wider than the scalar/RVV AXI data path.
-        val matrix_axi_master = Option.when(p.enableMatrix)(new AxiMasterIO(32, p.matrixAxiDataBits, 1))
         // Core status interrupts
         val halted = Output(Bool())
         val fault = Output(Bool())
@@ -98,9 +95,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val core_reset = Mux(io.te, (!io.aresetn.asBool).asAsyncReset, (csr.io.reset || dm.io.ndmreset).asAsyncReset)
         // module Core 
         val core = withClockAndReset(cg.io.clk_o, core_reset) { Core(p, coreModuleName) }
-        if (p.enableMatrix) {
-            io.matrix_axi_master.get <> core.io.matrixAxi.get
-        }
         // Keep the core clock available for abstract debug commands after
         // OpenOCD has observed the halt and deasserted haltreq.
         cg.io.enable := io.irq || (!csr.io.cg && !core.io.wfi) ||
@@ -191,8 +185,8 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val dtcmEntries = dtcmSizeBytes / (dtcmWidth / 8)
         val dtcmBase = memoryRegions.find(_.memType == MemoryRegionType.DMEM).get.memStart
         val dtcmWrapper = Module(new SRAM(p, log2Ceil(dtcmEntries)))
-        val dtcmAdapter = Module(new Dtcm256KB128)
-        val dtcm = Module(new Dtcm256KB)
+        val dtcmAdapter = Module(new Dtcm1MB128)
+        val dtcm = Module(new Dtcm1MB)
         dtcmAdapter.io.address := dtcmWrapper.io.sram.address
         dtcmAdapter.io.enable := dtcmWrapper.io.sram.enable
         dtcmAdapter.io.write := dtcmWrapper.io.sram.isWrite

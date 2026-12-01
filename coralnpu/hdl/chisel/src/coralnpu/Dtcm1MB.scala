@@ -3,28 +3,28 @@ package coralnpu
 import chisel3._
 import chisel3.util.HasBlackBoxResource
 
-// Ports are named and sized to match DTCM_256KB.sv.
-class Dtcm256KBBlackBox extends BlackBox with HasBlackBoxResource {
-  override def desiredName: String = "DTCM_256KB"
+// Ports are named and sized to match DTCM_1MB.sv.
+class Dtcm1MBBlackBox extends BlackBox with HasBlackBoxResource {
+  override def desiredName: String = "DTCM_1MB"
 
   val io = IO(new Bundle {
     val clock = Input(Clock())
     val reset = Input(Bool())
     val bank_enable0 = Input(UInt(4.W))
     val write0 = Input(Bool())
-    val addr0 = Input(UInt(12.W))
+    val addr0 = Input(UInt(15.W))
     val wdata0 = Input(UInt(512.W))
     val wmask0 = Input(UInt(64.W))
     val ready0 = Output(Bool())
     val rvalid0 = Output(Bool())
     val rdata0 = Output(UInt(512.W))
     val valid1 = Input(Bool())
-    val addr1 = Input(UInt(12.W))
+    val addr1 = Input(UInt(14.W))
     val ready1 = Output(Bool())
     val rvalid1 = Output(Bool())
     val rdata1 = Output(UInt(512.W))
     val valid2 = Input(Bool())
-    val addr2 = Input(UInt(12.W))
+    val addr2 = Input(UInt(14.W))
     val wdata2 = Input(UInt(512.W))
     val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
@@ -36,16 +36,20 @@ class Dtcm256KBBlackBox extends BlackBox with HasBlackBoxResource {
   addResource("hdl/verilog/sram/DTCM/DTCM_1024_16B_sim.sv")
   addResource("hdl/verilog/sram/DTCM/DTCM_1024_64B.sv")
   addResource("hdl/verilog/sram/DTCM/DTCM_256KB.sv")
+  addResource("hdl/verilog/sram/DTCM/DTCM_4096_64B.sv")
+  addResource("hdl/verilog/sram/DTCM/sram_4096_16B.v")
+  addResource("hdl/verilog/sram/DTCM/sram_4096_16B_sim.sv")
+  addResource("hdl/verilog/sram/DTCM/DTCM_1MB.sv")
 }
 
-// Fixed 256 KiB memory with three logical ports and four single-port 64 KiB units.
-// Addresses are 64-byte row indices, corresponding to local byte offset [17:6].
-class Dtcm256KB extends Module {
+// 1 MiB matrix region plus one scalar-only 64 KiB unit.
+// Port 0 uses local byte offset [20:6]; matrix ports use [19:6].
+class Dtcm1MB extends Module {
   val io = IO(new Bundle {
     val write0 = Input(Bool())
     // Selects 16-byte slices; zero disables port 0.
     val bankEnable0 = Input(UInt(4.W))
-    val addr0 = Input(UInt(12.W))
+    val addr0 = Input(UInt(15.W))
     val wdata0 = Input(UInt(512.W))
     val wmask0 = Input(UInt(64.W))
     val ready0 = Output(Bool())
@@ -53,19 +57,19 @@ class Dtcm256KB extends Module {
     val rdata0 = Output(UInt(512.W))
     // Matrix read port: always enables all four banks.
     val valid1 = Input(Bool())
-    val addr1 = Input(UInt(12.W))
+    val addr1 = Input(UInt(14.W))
     val ready1 = Output(Bool())
     val rvalid1 = Output(Bool())
     val rdata1 = Output(UInt(512.W))
     // Matrix write port: all banks enabled, with per-byte write masks.
     val valid2 = Input(Bool())
-    val addr2 = Input(UInt(12.W))
+    val addr2 = Input(UInt(14.W))
     val wdata2 = Input(UInt(512.W))
     val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
   })
 
-  private val sram = Module(new Dtcm256KBBlackBox)
+  private val sram = Module(new Dtcm1MBBlackBox)
   sram.io.clock := clock
   sram.io.reset := reset.asBool
   sram.io.bank_enable0 := io.bankEnable0

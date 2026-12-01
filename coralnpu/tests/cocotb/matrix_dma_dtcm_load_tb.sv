@@ -17,6 +17,8 @@ module matrix_dma_dtcm_load_tb;
     logic [15:0] mem_stride_i = 0;
     logic [7:0] mem_rows_i = 0, mem_cols_i = 0;
     wire [6:0] done_rob_age_o;
+    wire done_ready_i;
+    integer completion_stall_cycles = 0;
     wire ab_wr_en_o, ab_wr_dst_sel_o;
     wire [1:0] ab_wr_reg_o;
     wire [5:0] ab_wr_row_o;
@@ -35,12 +37,13 @@ module matrix_dma_dtcm_load_tb;
         .ROB_AGE_W(7), .REG_IDX(2), .CMD_QUEUE_DEPTH(3), .DTCM_BASE(DTCM_BASE)
     ) dut (
         .clk(clk), .rst_n(rst_n),
-        .mem_valid_i(mem_valid_i), .mem_ready_o(mem_ready_o),
-        .mem_rob_age_i(mem_rob_age_i), .mem_reg_i(mem_reg_i),
-        .mem_ab_scale_sel_i(mem_ab_scale_sel_i),
-        .mem_elem_bytes_i(mem_elem_bytes_i), .mem_base_i(mem_base_i),
-        .mem_stride_i(mem_stride_i), .mem_rows_i(mem_rows_i), .mem_cols_i(mem_cols_i),
+        .load_valid_i(mem_valid_i), .load_ready_o(mem_ready_o),
+        .load_rob_age_i(mem_rob_age_i), .load_reg_i(mem_reg_i),
+        .load_ab_scale_sel_i(mem_ab_scale_sel_i),
+        .load_elem_bytes_i(mem_elem_bytes_i), .load_base_i(mem_base_i),
+        .load_stride_i(mem_stride_i), .load_rows_i(mem_rows_i), .load_cols_i(mem_cols_i),
         .busy_o(busy_o), .done_valid_o(done_valid_o), .done_rob_age_o(done_rob_age_o),
+        .done_ready_i(done_ready_i),
         .ab_wr_en_o(ab_wr_en_o), .ab_wr_reg_o(ab_wr_reg_o),
         .ab_wr_row_o(ab_wr_row_o), .ab_wr_data_o(ab_wr_data_o),
         .ab_wr_dst_sel_o(ab_wr_dst_sel_o),
@@ -62,6 +65,9 @@ module matrix_dma_dtcm_load_tb;
     integer request_count = 0, write_count = 0;
     logic stalled_q = 0;
     logic [11:0] stalled_addr_q;
+
+    // Hold the first completion while later commands are already queued.
+    assign done_ready_i = done_count != 0 || completion_stall_cycles >= 4;
 
     function automatic [7:0] memory_byte(input integer byte_address);
         memory_byte = (byte_address * 13) ^ (byte_address >> 6) ^
@@ -136,7 +142,14 @@ module matrix_dma_dtcm_load_tb;
                 end
             end
 
-            if (done_valid_o) begin
+            if (done_valid_o && !done_ready_i) begin
+                if (done_rob_age_o !== rob_age[0][6:0] || !busy_o ||
+                    dtcm_read_valid_o || ab_wr_en_o || request_count != row_count[0])
+                    $fatal(1, "Load did not hold completion and queued commands under backpressure");
+                completion_stall_cycles <= completion_stall_cycles + 1;
+            end
+
+            if (done_valid_o && done_ready_i) begin
                 if (done_count >= COMMANDS || done_rob_age_o !== rob_age[done_count][6:0])
                     $fatal(1, "Completion age/order mismatch index=%0d age=%0d",
                            done_count, done_rob_age_o);
@@ -183,7 +196,8 @@ module matrix_dma_dtcm_load_tb;
             if (done_count == COMMANDS) begin
                 repeat (3) @(negedge clk);
                 if (busy_o || request_count != 9 || write_count != 9 ||
-                    request_command != COMMANDS || write_command != COMMANDS)
+                    request_command != COMMANDS || write_command != COMMANDS ||
+                    completion_stall_cycles != 4)
                     $fatal(1, "Load did not drain cleanly");
                 $display("PASS MatrixDmaLoad aligned A/B and scale regression base=%h",
                          DTCM_BASE);

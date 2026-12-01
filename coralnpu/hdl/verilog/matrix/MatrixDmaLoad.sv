@@ -9,28 +9,29 @@ module MatrixDmaLoad #(
     parameter int REG_IDX = 2,
     parameter int CMD_QUEUE_DEPTH = 3,
     // 将全局地址与此基址转换为 64B 行号后相减，得到 DTCM 内部行号。
-    parameter logic [19:0] DTCM_BASE = 20'h10000
+    parameter logic [20:0] DTCM_BASE = 21'h010000
 ) (
     input  logic                     clk,
     input  logic                     rst_n,
 
     // 命令只在 valid && ready 时入队，接收后不再依赖输入端保持参数。
-    input  logic                     mem_valid_i,
-    output logic                     mem_ready_o,
-    input  logic [ROB_AGE_W-1:0]     mem_rob_age_i,
-    input  logic [REG_IDX-1:0]       mem_reg_i,
-    input  logic                     mem_ab_scale_sel_i,
+    input  logic                     load_valid_i,
+    output logic                     load_ready_o,
+    input  logic [ROB_AGE_W-1:0]     load_rob_age_i,
+    input  logic [REG_IDX-1:0]       load_reg_i,
+    input  logic                     load_ab_scale_sel_i,
     // 元素字节数的 log2 编码：0/1/2 对应 1/2/4B。
-    input  logic [1:0]               mem_elem_bytes_i,
-    input  logic [19:0]              mem_base_i,
+    input  logic [1:0]               load_elem_bytes_i,
+    input  logic [20:0]              load_base_i,
     // stride 是相邻矩阵行起点之间的字节距离。
-    input  logic [15:0]              mem_stride_i,
-    input  logic [7:0]               mem_rows_i,
-    input  logic [7:0]               mem_cols_i,
+    input  logic [15:0]              load_stride_i,
+    input  logic [7:0]               load_rows_i,
+    input  logic [7:0]               load_cols_i,
 
-    // done 是不可反压的单周期通知；最后一次矩阵写入后返回命令的年龄。
+    // 最后一次矩阵写入后保留完成通知，直到 done_valid && done_ready 握手。
     output logic                     busy_o,
     output logic                     done_valid_o,
+    input  logic                     done_ready_i,
     output logic [ROB_AGE_W-1:0]     done_rob_age_o,
 
     // 矩阵写口无 ready，write enable 有效的时钟沿直接完成写入。
@@ -45,7 +46,7 @@ module MatrixDmaLoad #(
     // 请求 valid && ready 时被接受，返回固定一拍，返回端没有 ready。
     output logic                     dtcm_read_valid_o,
     input  logic                     dtcm_read_ready_i,
-    output logic [11:0]              dtcm_read_addr_o,
+    output logic [13:0]              dtcm_read_addr_o,
     input  logic                     dtcm_rvalid_i,
     input  logic [511:0]             dtcm_rdata_i
 );
@@ -53,7 +54,7 @@ module MatrixDmaLoad #(
     localparam int ROW_BYTE_W = 7; // 每行 1~64B，7 位可表示 64。
     // base/stride 的低 6 位由软件保证为零，FIFO 只保存 64B 行地址和行间距。
     // 默认年龄宽度为 7、寄存器编号为 2 位时，每项为 49 位。
-    localparam int CMD_W = ROB_AGE_W + REG_IDX + 1 + 14 + 10 + 8 + ROW_BYTE_W;
+    localparam int CMD_W = ROB_AGE_W + REG_IDX + 1 + 15 + 10 + 8 + ROW_BYTE_W;
 
     // FIFO 写入命令与队头输出使用相同的字段布局。
     logic [CMD_W-1:0] cmd_write_data;
@@ -63,11 +64,11 @@ module MatrixDmaLoad #(
     logic [ROB_AGE_W-1:0] cmd_age;
     logic [REG_IDX-1:0] cmd_reg;
     logic cmd_scale;
-    logic [13:0] cmd_base;
+    logic [14:0] cmd_base;
     logic [9:0] cmd_stride;
     logic [7:0] cmd_rows;
     logic [ROW_BYTE_W-1:0] cmd_row_bytes, input_row_bytes;
-    logic [13:0] cmd_local_base;
+    logic [14:0] cmd_local_base;
 
     // 当前执行上下文：从取出命令一直保留到最后一次矩阵写入。
     logic active;
@@ -81,7 +82,7 @@ module MatrixDmaLoad #(
     // 请求端进度与写入端进度独立：请求发完不代表数据已经写入矩阵寄存器。
     // 按矩阵行读取，每行起点和 stride 均以 64B 为单位，不再拼接不同行的数据。
     logic requests_done;
-    logic [11:0] read_line_q, next_row_base; // 当前/下一矩阵行的 DTCM 行号。
+    logic [13:0] read_line_q, next_row_base; // 当前/下一矩阵行的 DTCM 行号。
     logic [7:0] issue_rows_left;
     logic dtcm_read_fire, request_command_last;
 
@@ -94,12 +95,12 @@ module MatrixDmaLoad #(
     logic write_fire, command_complete;
 
     // 每行字节数 = 列数 * 元素字节数。上游负责将命令限制在合法矩阵尺寸内。
-    assign input_row_bytes = mem_cols_i[ROW_BYTE_W-1:0] << mem_elem_bytes_i;
-    assign mem_ready_o = !cmd_full;
-    assign cmd_push = mem_valid_i && mem_ready_o;
-    assign cmd_write_data = {mem_rob_age_i, mem_reg_i, mem_ab_scale_sel_i,
-                             mem_base_i[19:6], mem_stride_i[15:6],
-                             mem_rows_i, input_row_bytes};
+    assign input_row_bytes = load_cols_i[ROW_BYTE_W-1:0] << load_elem_bytes_i;
+    assign load_ready_o = !cmd_full;
+    assign cmd_push = load_valid_i && load_ready_o;
+    assign cmd_write_data = {load_rob_age_i, load_reg_i, load_ab_scale_sel_i,
+                             load_base_i[20:6], load_stride_i[15:6],
+                             load_rows_i, input_row_bytes};
 
     fifo #(
         .DATA_WIDTH(CMD_W),
@@ -115,10 +116,10 @@ module MatrixDmaLoad #(
         .empty_o    (cmd_empty      )
     );
 
-    // 当前命令完成后 active 清零，下一周期才能取出下一条命令。
-    assign cmd_pop = !active && !cmd_empty;
+    // 未上报的完成通知不能被下一条命令覆盖；握手当拍即可启动下一条。
+    assign cmd_pop = !active && !cmd_empty && (!done_valid_o || done_ready_i);
     // DTCM 基址也是 64B 对齐，直接在行地址上减去基址，不生成字节地址减法。
-    assign cmd_local_base = cmd_base - DTCM_BASE[19:6];
+    assign cmd_local_base = cmd_base - DTCM_BASE[20:6];
 
     // active 只表示当前命令；FIFO 中的等待命令不计入 active。
     always @(posedge clk or negedge rst_n) begin
@@ -179,7 +180,7 @@ module MatrixDmaLoad #(
             read_line_q <= '0;
         end else if (cmd_pop) begin
             issue_rows_left <= cmd_rows;
-            read_line_q <= cmd_local_base[11:0];
+            read_line_q <= cmd_local_base[13:0];
         end else if (dtcm_read_fire) begin
             issue_rows_left <= issue_rows_left - 1'b1;
             read_line_q <= next_row_base;
@@ -233,17 +234,16 @@ module MatrixDmaLoad #(
     endgenerate
     */
 
-    // 最后一块在本时钟沿写入矩阵 SRAM，同时锁存 done 和对应 RobAge。
+    // 最后一块在本时钟沿写入矩阵 SRAM，之后保持完成通知直到握手。
     // 只有写入结束才报告完成，不能以“读请求已发完”作为完成条件。
+    assign done_rob_age_o = age_q;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             done_valid_o <= 1'b0;
-            done_rob_age_o <= '0;
-        end else begin
-            done_valid_o <= command_complete;
-            if (command_complete) begin
-                done_rob_age_o <= age_q;
-            end
+        end else if (command_complete) begin
+            done_valid_o <= 1'b1;
+        end else if (done_valid_o && done_ready_i) begin
+            done_valid_o <= 1'b0;
         end
     end
 

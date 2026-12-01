@@ -15,8 +15,8 @@ class RvvMemoryMetadata(p: Parameters) extends Bundle {
 }
 
 // Common fields have identical bit positions for LSU and matrix commands.
-// With ROB=64 and RVV VLEN=128, the packed entry is:
-// [92] isMatrix, [91:85] robAge, [84:65] addr, [64:33] data,
+// With ROB=64, RVV VLEN=128 and 21-bit addresses, the packed entry is:
+// [93] isMatrix, [92:86] robAge, [85:65] addr, [64:33] data,
 // [32:28] op, [27] store, [26:22] reg, [21:19] elemWidth, [18:0] payload.
 // At RVV VLEN=128, payload[18:0] holds RVV metadata, or payload[15:8]/[7:0]
 // hold matrix rows/cols. The upper three bits are unused for matrix commands.
@@ -69,7 +69,7 @@ object MemoryIssueEntry {
     def toLsu(entry: MemoryIssueEntry, p: Parameters): LsuUOp = {
         val uop = Wire(new LsuUOp(p))
         uop.robAge := entry.robAge
-        // Execution interfaces remain RV32; only the queue stores a 20-bit address.
+        // Execution interfaces remain RV32; the queue stores a compact local address.
         uop.addr := entry.addr
         uop.data := entry.data
         uop.store := entry.store

@@ -7,7 +7,7 @@ module matrix_core_dtcm_load_tb;
     logic clk = 0, rst_n = 0;
     always #10 clk = ~clk;
     logic mem_valid = 0;
-    wire mem_ready, busy, done, done_mem, illegal;
+    wire mem_ready, busy, done, done_mem;
     logic [6:0] age = 0;
     wire [6:0] done_age;
     logic [3:0] op = MEM_LD_A;
@@ -24,14 +24,6 @@ module matrix_core_dtcm_load_tb;
     logic [511:0] p0_data = 0;
     logic [63:0] p0_mask = 0;
     wire p0_ready;
-    wire arvalid, rready, awvalid, wvalid, wlast, bready;
-    wire [31:0] awaddr;
-    wire [7:0] awlen;
-    wire [2:0] awsize;
-    wire [1:0] awburst;
-    wire [511:0] wdata;
-    wire [63:0] wstrb;
-    logic bvalid = 0;
     integer traffic_mode = 0;
     logic [1:0] traffic_unit = 0;
     wire [3:0] banks0 = traffic_mode != 0 ? 4'b0001 : p0_banks;
@@ -48,20 +40,10 @@ module matrix_core_dtcm_load_tb;
         .mem_base_i(base), .mem_stride_i(stride), .mem_rows_i(rows), .mem_cols_i(cols),
         .cfg_m_i(32'b0), .cfg_k_i(32'b0), .cfg_n_i(32'b0), .cfg_xmsaten_i(1'b0),
         .busy_o(busy), .done_valid_o(done), .done_is_mem_o(done_mem),
-        .done_illegal_o(illegal), .done_rob_age_o(done_age),
+        .done_rob_age_o(done_age),
         .dtcm_read_valid_o(read_valid), .dtcm_read_ready_i(read_ready),
         .dtcm_read_addr_o(read_addr), .dtcm_rvalid_i(rvalid), .dtcm_rdata_i(rdata),
-        .dtcm_write_valid_o(dtcm_write), .dtcm_write_ready_i(1'b0),
-        .m_axi_arvalid_o(arvalid), .m_axi_arready_i(1'b1),
-        .m_axi_rvalid_i(1'b1), .m_axi_rready_o(rready), .m_axi_rid_i(1'b0),
-        .m_axi_rdata_i({512{1'b1}}), .m_axi_rresp_i(2'b10), .m_axi_rlast_i(1'b1),
-        .m_axi_awvalid_o(awvalid), .m_axi_awready_i(1'b1),
-        .m_axi_awaddr_o(awaddr), .m_axi_awlen_o(awlen),
-        .m_axi_awsize_o(awsize), .m_axi_awburst_o(awburst),
-        .m_axi_wvalid_o(wvalid), .m_axi_wready_i(1'b1),
-        .m_axi_wdata_o(wdata), .m_axi_wstrb_o(wstrb), .m_axi_wlast_o(wlast),
-        .m_axi_bvalid_i(bvalid), .m_axi_bready_o(bready),
-        .m_axi_bid_i(1'b0), .m_axi_bresp_i(2'b0)
+        .dtcm_write_valid_o(dtcm_write), .dtcm_write_ready_i(1'b0)
     );
 
     DTCM_256KB dtcm (
@@ -113,9 +95,7 @@ module matrix_core_dtcm_load_tb;
     endfunction
 
     always @(posedge clk) if (rst_n) begin
-        if (arvalid !== 0 || rready !== 0 || dtcm_write !== 0 || awvalid !== 0 || wvalid !== 0)
-            $fatal(1, "LOAD leaked to AXI/DTCM write");
-        if (illegal || dut.dma_done_fault_w) $fatal(1, "False fault");
+        if (dtcm_write !== 0) $fatal(1, "LOAD unexpectedly issued a DTCM write");
         if (stalled && (read_valid !== 1 || read_addr !== stalled_addr))
             $fatal(1, "DTCM request changed while stalled");
         stalled = read_valid && !read_ready;

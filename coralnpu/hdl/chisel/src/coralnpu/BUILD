@@ -404,14 +404,14 @@ chisel_library(
 )
 
 chisel_library(
-    name = "dtcm_256kb",
-    srcs = ["Dtcm256KB.scala"],
+    name = "dtcm_1mb",
+    srcs = ["Dtcm1MB.scala"],
     resources = ["//hdl/verilog/sram/DTCM:rtl"],
 )
 
 chisel_library(
-    name = "dtcm_256kb_128",
-    srcs = ["Dtcm256KB128.scala"],
+    name = "dtcm_1mb_128",
+    srcs = ["Dtcm1MB128.scala"],
 )
 
 chisel_library(
@@ -452,8 +452,8 @@ chisel_library(
         ":coralnpu_matrix",
         ":coralnpu_rvv",
         ":coralnpu_scalar",
-        ":dtcm_256kb",
-        ":dtcm_256kb_128",
+        ":dtcm_1mb",
+        ":dtcm_1mb_128",
         ":srams",
         "//hdl/chisel/src/bus",
         "//hdl/chisel/src/common",
@@ -675,7 +675,7 @@ template_rule(
             "gen_flags": [
                 "--moduleName=RvvCoreMini",
                 "--itcmSizeKBytes=8",
-                "--dtcmSizeKBytes=256",
+                "--dtcmSizeKBytes=1088",
             ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
             "module_name": "RvvCoreMiniAxi",
         },

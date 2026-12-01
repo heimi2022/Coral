@@ -11,7 +11,7 @@
 
 module MatrixCore #(
     parameter int ROB_AGE_W = 7,
-    parameter logic [19:0] DTCM_BASE = 20'h10000
+    parameter logic [20:0] DTCM_BASE = 21'h010000
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -59,7 +59,6 @@ module MatrixCore #(
     output logic         busy_o,
     output logic         done_valid_o,
     output logic         done_is_mem_o,
-    output logic         done_illegal_o,
     output logic [ROB_AGE_W-1:0]  done_rob_age_o,
 
     output logic         xmsat_set_valid_o,
@@ -68,49 +67,16 @@ module MatrixCore #(
     // DTCM 读接口, 用于 Matrix Load
     output logic         dtcm_read_valid_o,
     input  logic         dtcm_read_ready_i,
-    output logic [11:0]  dtcm_read_addr_o,
+    output logic [13:0]  dtcm_read_addr_o,
     input  logic         dtcm_rvalid_i,
     input  logic [511:0] dtcm_rdata_i,
     
     // DTCM 写接口, 用于 Matrix Store
     output logic         dtcm_write_valid_o,
     input  logic         dtcm_write_ready_i,
-    output logic [11:0]  dtcm_write_addr_o,
+    output logic [13:0]  dtcm_write_addr_o,
     output logic [511:0] dtcm_write_data_o,
-    output logic [63:0]  dtcm_write_mask_o,
-
-    // MatrixDma 专用的 512-bit AXI master。
-    output logic         m_axi_arvalid_o,
-    input  logic         m_axi_arready_i,
-    output logic [0:0]   m_axi_arid_o,
-    output logic [31:0]  m_axi_araddr_o,
-    output logic [7:0]   m_axi_arlen_o,
-    output logic [2:0]   m_axi_arsize_o,
-    output logic [1:0]   m_axi_arburst_o,
-
-    input  logic         m_axi_rvalid_i,
-    output logic         m_axi_rready_o,
-    input  logic [0:0]   m_axi_rid_i,
-    input  logic [511:0] m_axi_rdata_i,
-    input  logic [1:0]   m_axi_rresp_i,
-    input  logic         m_axi_rlast_i,
-
-    output logic         m_axi_awvalid_o,
-    input  logic         m_axi_awready_i,
-    output logic [0:0]   m_axi_awid_o,
-    output logic [31:0]  m_axi_awaddr_o,
-    output logic [7:0]   m_axi_awlen_o,
-    output logic [2:0]   m_axi_awsize_o,
-    output logic [1:0]   m_axi_awburst_o,
-    output logic         m_axi_wvalid_o,
-    input  logic         m_axi_wready_i,
-    output logic [511:0] m_axi_wdata_o,
-    output logic [63:0]  m_axi_wstrb_o,
-    output logic         m_axi_wlast_o,
-    input  logic         m_axi_bvalid_i,
-    output logic         m_axi_bready_o,
-    input  logic [0:0]   m_axi_bid_i,
-    input  logic [1:0]   m_axi_bresp_i
+    output logic [63:0]  dtcm_write_mask_o
 );
 
     localparam int PE_MAX_ELEM_WIDTH = 8;
@@ -217,21 +183,7 @@ module MatrixCore #(
     logic         dma_mem_store_w;
     logic         dma_mem_ready_w;
     logic         dma_done_valid_w;
-    logic         dma_done_illegal_w;
-    logic         dma_done_fault_w;
     logic [ROB_AGE_W-1:0]  dma_done_rob_age_w;
-    logic [31:0]  dma_done_fault_addr_w;
-    logic         dma_m_axi_awvalid_w;
-    logic [0:0]   dma_m_axi_awid_w;
-    logic [31:0]  dma_m_axi_awaddr_w;
-    logic [7:0]   dma_m_axi_awlen_w;
-    logic [2:0]   dma_m_axi_awsize_w;
-    logic [1:0]   dma_m_axi_awburst_w;
-    logic         dma_m_axi_wvalid_w;
-    logic [511:0] dma_m_axi_wdata_w;
-    logic [63:0]  dma_m_axi_wstrb_w;
-    logic         dma_m_axi_wlast_w;
-    logic         dma_m_axi_bready_w;
 
     // 合法数量编码本身就是“寄存器数量减一”，因此先生成连续的 8-bit
     // 全局寄存器 mask，再截取 C0~C3 对应的全局寄存器 4~7。
@@ -314,7 +266,6 @@ module MatrixCore #(
     assign busy_o = dma_busy_w || dma_done_valid_w || pe_busy_w || zero_done_pending_q;
     assign done_valid_o = dma_done_valid_w || pe_done_valid_w || zero_done_pending_q;
     assign done_is_mem_o = dma_done_valid_w;
-    assign done_illegal_o = dma_done_valid_w && dma_done_illegal_w;
     assign done_rob_age_o = dma_done_valid_w ? dma_done_rob_age_w :
                     pe_done_valid_w ? pe_done_rob_age_w : zero_rob_age_q;
 
@@ -416,35 +367,7 @@ module MatrixCore #(
         .rd_data_o          ( pe_rd_data_w              )
     );
 
-    // STORE will move to DTCM in a separate step.
-    assign dtcm_write_valid_o = 1'b0;
-    assign dtcm_write_addr_o = 12'b0;
-    assign dtcm_write_data_o = 512'b0;
-    assign dtcm_write_mask_o = 64'b0;
-
-    // Retain the external AXI bundle until STORE migration is complete.
-    // Matrix LOAD no longer generates any AXI read traffic.
-    assign m_axi_arvalid_o = 1'b0;
-    assign m_axi_arid_o = '0;
-    assign m_axi_araddr_o = '0;
-    assign m_axi_arlen_o = '0;
-    assign m_axi_arsize_o = 3'd6;
-    assign m_axi_arburst_o = 2'b01;
-    assign m_axi_rready_o = 1'b0;
-
-    assign m_axi_awvalid_o = dma_m_axi_awvalid_w;
-    assign m_axi_awid_o    = dma_m_axi_awid_w;
-    assign m_axi_awaddr_o  = dma_m_axi_awaddr_w;
-    assign m_axi_awlen_o   = dma_m_axi_awlen_w;
-    assign m_axi_awsize_o  = dma_m_axi_awsize_w;
-    assign m_axi_awburst_o = dma_m_axi_awburst_w;
-    assign m_axi_wvalid_o  = dma_m_axi_wvalid_w;
-    assign m_axi_wdata_o   = dma_m_axi_wdata_w;
-    assign m_axi_wstrb_o   = dma_m_axi_wstrb_w;
-    assign m_axi_wlast_o   = dma_m_axi_wlast_w;
-    assign m_axi_bready_o  = dma_m_axi_bready_w;
-
-    // LOAD 的 512-bit 写口仅用于 AB data/scale；C 不再接受 DMA 写入。
+    // LOAD 写 AB data/scale；STORE 从 C 寄存器读取并写入 DTCM。
     MatrixDma #(.ROB_AGE_W(ROB_AGE_W), .DTCM_BASE(DTCM_BASE)) dma (
         .clk                    (clk                    ),
         .rst_n                  (rst_n                  ),
@@ -469,10 +392,7 @@ module MatrixCore #(
         .matrix_rd_data_i       (dma_c_rd_data_w        ),
         .busy_o                 (dma_busy_w             ),
         .done_valid_o           (dma_done_valid_w       ),
-        .done_illegal_o         (dma_done_illegal_w     ),
-        .done_fault_o           (dma_done_fault_w       ),
         .done_rob_age_o         (dma_done_rob_age_w     ),
-        .done_fault_addr_o      (dma_done_fault_addr_w  ),
         .ab_wr_en_o             (dma_ab_wr_en_w         ),
         .ab_wr_reg_o            (dma_ab_wr_reg_w        ),
         .ab_wr_row_o            (dma_ab_wr_row_w        ),
@@ -483,22 +403,11 @@ module MatrixCore #(
         .dtcm_read_addr_o       (dtcm_read_addr_o       ),
         .dtcm_rvalid_i          (dtcm_rvalid_i          ),
         .dtcm_rdata_i           (dtcm_rdata_i           ),
-        .m_axi_awvalid_o        (dma_m_axi_awvalid_w    ),
-        .m_axi_awready_i        (m_axi_awready_i        ),
-        .m_axi_awid_o           (dma_m_axi_awid_w       ),
-        .m_axi_awaddr_o         (dma_m_axi_awaddr_w     ),
-        .m_axi_awlen_o          (dma_m_axi_awlen_w      ),
-        .m_axi_awsize_o         (dma_m_axi_awsize_w     ),
-        .m_axi_awburst_o        (dma_m_axi_awburst_w    ),
-        .m_axi_wvalid_o         (dma_m_axi_wvalid_w     ),
-        .m_axi_wready_i         (m_axi_wready_i         ),
-        .m_axi_wdata_o          (dma_m_axi_wdata_w      ),
-        .m_axi_wstrb_o          (dma_m_axi_wstrb_w      ),
-        .m_axi_wlast_o          (dma_m_axi_wlast_w      ),
-        .m_axi_bvalid_i         (m_axi_bvalid_i         ),
-        .m_axi_bready_o         (dma_m_axi_bready_w     ),
-        .m_axi_bid_i            (m_axi_bid_i            ),
-        .m_axi_bresp_i          (m_axi_bresp_i          ) 
+        .dtcm_write_valid_o     (dtcm_write_valid_o     ),
+        .dtcm_write_ready_i     (dtcm_write_ready_i     ),
+        .dtcm_write_addr_o      (dtcm_write_addr_o      ),
+        .dtcm_write_data_o      (dtcm_write_data_o      ),
+        .dtcm_write_mask_o      (dtcm_write_mask_o      )
     );
 
     // Coral 的 mmacc.w.b 使用 int8 A/B 和 32-bit C。pe_ctrl 负责 K 分块、

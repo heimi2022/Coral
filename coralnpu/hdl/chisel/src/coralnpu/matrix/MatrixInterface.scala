@@ -30,7 +30,6 @@ class MatrixStatusIO(p: Parameters) extends Bundle {
     val busy = Output(Bool())
     val done = Output(Bool())
     val doneIsMemory = Output(Bool())
-    val illegal = Output(Bool())
     val doneRobAge = Output(new RobAge(p))
 }
 
@@ -80,7 +79,7 @@ class MatrixMemExecReq(p: Parameters) extends Bundle {
 }
 
 class MatrixDtcmWriteReq extends Bundle {
-    val addr = UInt(12.W)
+    val addr = UInt(14.W)
     val data = UInt(512.W)
     val mask = UInt(64.W)
 }
@@ -89,7 +88,7 @@ class MatrixDtcmWriteReq extends Bundle {
 // Addresses are local DTCM row indices (byte offset [17:6]), not byte addresses.
 // Hold requests until fire; each accepted read returns next cycle without backpressure.
 class MatrixDtcmIO extends Bundle {
-    val read = Decoupled(UInt(12.W))
+    val read = Decoupled(UInt(14.W))
     val write = Decoupled(new MatrixDtcmWriteReq)
     val response = Flipped(Valid(UInt(512.W)))
 }

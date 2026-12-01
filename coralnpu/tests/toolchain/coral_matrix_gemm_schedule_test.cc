@@ -28,6 +28,7 @@ struct Model {
   size_t clears = 0, matmuls = 0, stores = 0;
   size_t k_tiles = 0;
   std::array<size_t, 4> accumulated_tiles{};
+  std::deque<unsigned> expected_clear_regs;
   std::deque<unsigned> pending_stores;
   std::deque<unsigned> loaded_b_regs;
   unsigned loads_before_store = 0;
@@ -83,6 +84,8 @@ struct Model {
   }
 
   void Clear(unsigned reg) {
+    assert(!expected_clear_regs.empty() && expected_clear_regs.front() == reg);
+    expected_clear_regs.pop_front();
     // A different C register may be cleared while older C stores drain. The
     // register being cleared itself must not still have a pending store.
     assert(std::find(pending_stores.begin(), pending_stores.end(), reg) ==
@@ -203,6 +206,16 @@ void Check(size_t m, size_t n, size_t k) {
   for (float& value : output) value = -999;
   model = Model{};
   model.k_tiles = (k + 63) / 64;
+  for (size_t m0 = 0; m0 < m; m0 += 64) {
+    for (size_t n0 = 0; n0 < n; n0 += 256) {
+      const size_t tiles = std::min((n - n0 + 63) / 64, size_t{4});
+      const unsigned first_c =
+          tiles <= 2 && (m0 / 64) % 2 != 0 ? CORAL_C2 : CORAL_C0;
+      for (size_t slot = 0; slot < tiles; ++slot) {
+        model.expected_clear_regs.push_back(first_c + slot);
+      }
+    }
+  }
   assert(coral_gemm_mx_multicreg(
       a, layout.lda, b, layout.ldb, as, layout.a_scale_stride,
       bs, layout.b_scale_stride, output, layout.ldc, m, n, k) == 0);
@@ -211,6 +224,7 @@ void Check(size_t m, size_t n, size_t k) {
   assert(model.stores == output_tiles);
   assert(model.matmuls == output_tiles * ((k + 63) / 64));
   assert(model.pending_stores.empty());
+  assert(model.expected_clear_regs.empty());
   assert(model.store_lookaheads ==
          ((m + 63) / 64) * (n / 256) * 3);
   size_t expected_early_a = 0, expected_early_b = 0;

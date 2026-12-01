@@ -30,36 +30,20 @@ def main():
             return
         errors.append(f"Missing module/port: {module}.{port}")
 
-    for module, prefix in (
-        ("CoralNPUChiselSubsystem", "io_matrix_axi_master"),
-        ("rvv_coreTlul", "io_matrix_axi_master"),
-        ("rvv_coreAxi", "io_matrix_axi_master"),
-        ("rvv_core", "io_matrixAxi"),
-        ("MatrixCoreWrapper", "io_axi"),
-    ):
-        for suffix, direction, width in (
-            ("read_data_bits_data", "input", 512),
-            ("write_data_bits_data", "output", 512),
-            ("write_data_bits_strb", "output", 64),
-            ("read_addr_bits_addr", "output", 32),
-            ("write_addr_bits_addr", "output", 32),
-        ):
-            check(module, f"{prefix}_{suffix}", direction, width)
-    for port, direction, width in (
-        ("m_axi_rdata_i", "input", 512),
-        ("m_axi_wdata_o", "output", 512),
-        ("m_axi_wstrb_o", "output", 64),
-    ):
-        check("MatrixCore", port, direction, width)
+    for module in ("CoralNPUChiselSubsystem", "rvv_coreTlul", "rvv_coreAxi", "rvv_core", "MatrixCoreWrapper", "MatrixCore"):
+        if re.search(r"\bmatrix_axi_master\b|\bm_axi_(?:ar|r|aw|w|b)[A-Za-z0-9_]*\b", modules.get(module, "")):
+            errors.append(f"Legacy matrix AXI interface remains on {module}")
     check("CoralNPUChiselSubsystem", "io_ddr_mem_axi_read_data_bits_data", "input", 256)
     check("CoralNPUChiselSubsystem", "io_ddr_mem_axi_write_data_bits_data", "output", 256)
-    for module in ("MatrixDma", "MatrixDmaLoad", "MatrixDmaStore", "MatrixReadDataProcess",
-                   "ABMatrixReg", "ABScaleReg", "CMatrixReg", "pe_ctrl", "pe_array"):
+    for module in (
+        "MatrixDma", "MatrixDmaLoad", "MatrixDmaStore", "MatrixReadDataProcess",
+        "ABMatrixReg", "ABScaleReg", "CMatrixReg", "pe_ctrl", "pe_array",
+    ):
         if module not in modules:
             errors.append(f"Missing RTL module: {module}")
     if errors:
         raise SystemExit("FAIL:\n" + "\n".join(errors))
-    print("PASS: matrix AXI widths and required RTL definitions")
+    print("PASS: matrix AXI path removed, DDR AXI widths and required RTL definitions")
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ class MemoryOrderTrackerIO(p: Parameters, depth: Int, completionPorts: Int) exte
 
 /**
   * Tracks queued reservations and issued memory operations until completion.
-  * Ranges are inclusive byte addresses in the compact 20-bit memory map.
+  * Ranges are inclusive byte addresses in the compact local memory map.
   */
 class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultDepth,
                          completionPorts: Int = 1) extends Module {

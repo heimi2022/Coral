@@ -53,7 +53,7 @@ async def core_mini_axi_basic_write_read_memory(dut):
     assert (wdata == rdata[4:24]).all()
 
     # Use distinct data throughout DTCM to expose aliases between SRAM units.
-    dtcm_data = np.random.randint(0, 256, 256 * 1024, dtype=np.uint8)
+    dtcm_data = np.random.randint(0, 256, 1088 * 1024, dtype=np.uint8)
     for offset in range(0, len(dtcm_data), 4096):
       await core_mini_axi.write(0x10000 + offset, dtcm_data[offset:offset + 4096])
     for offset in range(0, len(dtcm_data), 4096):

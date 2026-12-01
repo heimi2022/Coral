@@ -10,7 +10,7 @@ int main(void) {
   const coral_matrix_gemm_desc_t desc = {
       (const int8_t *)(uintptr_t)0x00040000U, ab_stride,
       (const int8_t *)(uintptr_t)0x00050000U, ab_stride,
-      (const uint8_t *)(uintptr_t)0x00060000U, 512,
+      (const uint8_t *)(uintptr_t)0x00130000U, 512,
       (const uint8_t *)(uintptr_t)0x00061000U, 512,
       (float *)(uintptr_t)0x00080000U, ((GEMM_N * 4 + 63) / 64) * 64,
       GEMM_M, GEMM_N, GEMM_K,

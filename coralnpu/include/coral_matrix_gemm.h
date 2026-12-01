@@ -122,7 +122,7 @@ static inline void coral_gemm_mx_set_n(size_t tile_n) {
 }
 
 /*
- * Static register plan used by the multicreg scheduler. These helpers do not
+ * Static register plan for the scheduler's wider N groups. These helpers do not
  * track register liveness; MatrixCore's scoreboard remains authoritative for
  * an overwrite that still has an older MMACC user.
  */
@@ -166,6 +166,19 @@ static inline unsigned coral_gemm_mx_b_reg_for_k_tile(
         CORAL_GEMM_MX_STORE_FULL_N_TILE((C_REG), coral_gemm_n_col);         \
       }                                                                  \
     }                                                                      \
+  } while (0)
+
+/* Keep both branches literal: matrix registers are encoded in the instruction. */
+#define CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(                                \
+    A_REG, B_REG, LOW_C, HIGH_C, ACTIVE, N_COL)                            \
+  do {                                                                   \
+    if (use_high_c_pair) {                                                \
+      CORAL_GEMM_MX_ISSUE_N_TILE(                                          \
+          A_REG, B_REG, HIGH_C, ACTIVE, N_COL);                            \
+    } else {                                                             \
+      CORAL_GEMM_MX_ISSUE_N_TILE(                                          \
+          A_REG, B_REG, LOW_C, ACTIVE, N_COL);                             \
+    }                                                                    \
   } while (0)
 
 /* Fast path for a complete four-tile N group.  The caller has already
@@ -276,7 +289,12 @@ static inline unsigned coral_gemm_mx_b_reg_for_k_tile(
  *
  * The software schedule deliberately uses a fixed two-phase physical plan:
  * even K tiles use A0 with B1/B2/B3/B1, and odd K tiles use A2 with
- * B3/B0/B1/B3. Results stay in C0..C3. This removes runtime allocator and
+ * B3/B0/B1/B3. Groups with at most two N tiles alternate C0/C1 and C2/C3
+ * across M tiles, letting older stores drain without reusing their C pair.
+ * The pair stays fixed across all K accumulations of an output tile.
+ * These narrow groups alternate A0/A3 and keep B1/B2, so loading the next
+ * A tile does not overwrite either B tile of the preceding K iteration.
+ * Wider groups use C0..C3. This removes runtime allocator and
  * register-selection code from the hot path while avoiding a fixed A0 load at
  * every K boundary. The MatrixCore scoreboard still orders each overwrite
  * after older MMACCs that use that register.
@@ -344,6 +362,8 @@ static inline int coral_gemm_mx_multicreg(
         n - n0, CORAL_MATRIX_TILE_N);
     const size_t n_tiles = all_n_groups_full ? CORAL_MATRIX_N_GROUP_TILES :
         coral_matrix_tiling_min(remaining_tiles, CORAL_MATRIX_N_GROUP_TILES);
+    const int use_high_c_pair = n_tiles <= 2 &&
+        ((m0 / CORAL_MATRIX_TILE_M) & 1U) != 0;
     const size_t group_columns = coral_matrix_tiling_min(
         n - n0, CORAL_MATRIX_TILE_N * CORAL_MATRIX_N_GROUP_TILES);
     const int full_n_group = all_n_tiles_full ||
@@ -525,28 +545,39 @@ static inline int coral_gemm_mx_multicreg(
               CORAL_A0,
               (const void *)(a_scale + group * a_scale_stride + m0),
               a_scale_stride);
-          CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A0, CORAL_B1, CORAL_C0,
-                                     n_tiles >= 1, n0);
-          CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A0, CORAL_B2, CORAL_C1,
-                                     n_tiles >= 2,
-                                     n0 + CORAL_MATRIX_TILE_N);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A0, CORAL_B1, CORAL_C0, CORAL_C2, n_tiles >= 1, n0);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A0, CORAL_B2, CORAL_C1, CORAL_C3, n_tiles >= 2,
+              n0 + CORAL_MATRIX_TILE_N);
           CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A0, CORAL_B3, CORAL_C2,
                                      n_tiles >= 3,
                                      n0 + 2 * CORAL_MATRIX_TILE_N);
           CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A0, CORAL_B1, CORAL_C3,
                                      n_tiles >= 4,
                                      n0 + 3 * CORAL_MATRIX_TILE_N);
+        } else if (n_tiles <= 2) {
+          coral_mlae8(CORAL_A3, (const void *)(a + m0 * lda + k0), lda);
+          coral_mlate8(
+              CORAL_A3,
+              (const void *)(a_scale + group * a_scale_stride + m0),
+              a_scale_stride);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A3, CORAL_B1, CORAL_C0, CORAL_C2, n_tiles >= 1, n0);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A3, CORAL_B2, CORAL_C1, CORAL_C3, n_tiles >= 2,
+              n0 + CORAL_MATRIX_TILE_N);
         } else {
           coral_mlae8(CORAL_A2, (const void *)(a + m0 * lda + k0), lda);
           coral_mlate8(
               CORAL_A2,
               (const void *)(a_scale + group * a_scale_stride + m0),
               a_scale_stride);
-          CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A2, CORAL_B3, CORAL_C0,
-                                     n_tiles >= 1, n0);
-          CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A2, CORAL_B0, CORAL_C1,
-                                     n_tiles >= 2,
-                                     n0 + CORAL_MATRIX_TILE_N);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A2, CORAL_B3, CORAL_C0, CORAL_C2, n_tiles >= 1, n0);
+          CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE(
+              CORAL_A2, CORAL_B0, CORAL_C1, CORAL_C3, n_tiles >= 2,
+              n0 + CORAL_MATRIX_TILE_N);
           CORAL_GEMM_MX_ISSUE_N_TILE(CORAL_A2, CORAL_B1, CORAL_C2,
                                      n_tiles >= 3,
                                      n0 + 2 * CORAL_MATRIX_TILE_N);
@@ -590,6 +621,7 @@ static inline int coral_gemm_mx_multicreg(
 }
 
 #undef CORAL_GEMM_MX_ISSUE_N_TILE
+#undef CORAL_GEMM_MX_ISSUE_PAIRED_N_TILE
 #undef CORAL_GEMM_MX_LOAD_FULL_A
 #undef CORAL_GEMM_MX_LOAD_FULL_A_AT
 #undef CORAL_GEMM_MX_LOAD_FULL_B

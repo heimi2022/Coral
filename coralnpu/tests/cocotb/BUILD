@@ -509,6 +509,64 @@ coralnpu_v2_binary(
     hdrs = ["//include:coral_matrix.h"],
 )
 
+cocotb_test_suite(
+    name = "matrix_dtcm_gemm",
+    simulators = ["verilator"],
+    testcases = ["c_api_dtcm_gemm", "c_api_dtcm_gemm_high"],
+    verilator_model = "//tests/cocotb/performance:matrix_dtcm_gemm_model",
+    tests_kwargs = {
+        "hdl_toplevel": "MatrixCoreMiniAxi",
+        "waves": False,
+        "seed": "42",
+        "test_module": ["matrix_dtcm_gemm_test.py"],
+        "deps": ["//coralnpu_test_utils:core_mini_axi_sim_interface"],
+        "data": [":matrix_c_api_dtcm_gemm_program", ":matrix_c_api_dtcm_gemm_high_program"],
+        "size": "large",
+    },
+)
+
+coralnpu_v2_binary(
+    name = "matrix_c_api_dtcm_gemm_program",
+    srcs = ["matrix_c_api_dtcm_gemm_program.cc"],
+    hdrs = [
+        "//include:coral_matrix.h",
+        "//include:coral_matrix_gemm.h",
+        "//include:coral_matrix_tiling.h",
+    ],
+)
+
+coralnpu_v2_binary(
+    name = "matrix_c_api_dtcm_gemm_high_program",
+    srcs = ["matrix_c_api_dtcm_gemm_program.cc"],
+    defines = ["GEMM_HIGH_ADDRESS=1"],
+    hdrs = [
+        "//include:coral_matrix.h",
+        "//include:coral_matrix_gemm.h",
+        "//include:coral_matrix_tiling.h",
+    ],
+)
+
+cocotb_test_suite(
+    name = "dtcm_320kb_integration",
+    simulators = ["verilator"],
+    testcases = ["axi_debug_320kb", "lsu_dedicated_64kb"],
+    verilator_model = "//tests/cocotb/performance:matrix_dtcm_gemm_model",
+    tests_kwargs = {
+        "hdl_toplevel": "MatrixCoreMiniAxi",
+        "waves": False,
+        "seed": "42",
+        "test_module": ["dtcm_320kb_integration_test.py"],
+        "deps": ["//coralnpu_test_utils:core_mini_axi_sim_interface"],
+        "data": [":dtcm_320kb_lsu_program"],
+        "size": "large",
+    },
+)
+
+coralnpu_v2_binary(
+    name = "dtcm_320kb_lsu_program",
+    srcs = ["dtcm_320kb_lsu_program.cc"],
+)
+
 coralnpu_v2_binary(
     name = "matrix_c_api_multicreg_gemm_program",
     srcs = ["matrix_c_api_multicreg_gemm_program.cc"],

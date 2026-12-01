@@ -3,7 +3,6 @@ package coralnpu.matrix
 import chisel3._
 import chisel3.util.HasBlackBoxResource
 import coralnpu.{CoralMemoryMap, Parameters, RobAge}
-import bus.AxiMasterIO
 class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     "ROB_AGE_W" -> (new RobAge(p)).getWidth,
     "DTCM_BASE" -> CoralMemoryMap(p.itcmSizeKBytes, p.dtcmSizeKBytes).dtcmBase))
@@ -48,7 +47,6 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     val busy_o = Output(Bool())
     val done_valid_o = Output(Bool())
     val done_is_mem_o = Output(Bool())
-    val done_illegal_o = Output(Bool())
     val done_rob_age_o = Output(UInt(robAgeBits.W))
 
     val xmsat_set_valid_o = Output(Bool())
@@ -56,45 +54,14 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
 
     val dtcm_read_valid_o = Output(Bool())
     val dtcm_read_ready_i = Input(Bool())
-    val dtcm_read_addr_o = Output(UInt(12.W))
+    val dtcm_read_addr_o = Output(UInt(14.W))
     val dtcm_rvalid_i = Input(Bool())
     val dtcm_rdata_i = Input(UInt(512.W))
     val dtcm_write_valid_o = Output(Bool())
     val dtcm_write_ready_i = Input(Bool())
-    val dtcm_write_addr_o = Output(UInt(12.W))
+    val dtcm_write_addr_o = Output(UInt(14.W))
     val dtcm_write_data_o = Output(UInt(512.W))
     val dtcm_write_mask_o = Output(UInt(64.W))
-
-    // STORE 暂时保留 512-bit AXI；LOAD 已改用 DTCM，AXI 读口不再发请求。
-    val m_axi_arvalid_o = Output(Bool())
-    val m_axi_arready_i = Input(Bool())
-    val m_axi_arid_o = Output(UInt(1.W))
-    val m_axi_araddr_o = Output(UInt(32.W))
-    val m_axi_arlen_o = Output(UInt(8.W))
-    val m_axi_arsize_o = Output(UInt(3.W))
-    val m_axi_arburst_o = Output(UInt(2.W))
-    val m_axi_rvalid_i = Input(Bool())
-    val m_axi_rready_o = Output(Bool())
-    val m_axi_rid_i = Input(UInt(1.W))
-    val m_axi_rdata_i = Input(UInt(p.matrixAxiDataBits.W))
-    val m_axi_rresp_i = Input(UInt(2.W))
-    val m_axi_rlast_i = Input(Bool())
-    val m_axi_awvalid_o = Output(Bool())
-    val m_axi_awready_i = Input(Bool())
-    val m_axi_awid_o = Output(UInt(1.W))
-    val m_axi_awaddr_o = Output(UInt(32.W))
-    val m_axi_awlen_o = Output(UInt(8.W))
-    val m_axi_awsize_o = Output(UInt(3.W))
-    val m_axi_awburst_o = Output(UInt(2.W))
-    val m_axi_wvalid_o = Output(Bool())
-    val m_axi_wready_i = Input(Bool())
-    val m_axi_wdata_o = Output(UInt(p.matrixAxiDataBits.W))
-    val m_axi_wstrb_o = Output(UInt((p.matrixAxiDataBits / 8).W))
-    val m_axi_wlast_o = Output(Bool())
-    val m_axi_bvalid_i = Input(Bool())
-    val m_axi_bready_o = Output(Bool())
-    val m_axi_bid_i = Input(UInt(1.W))
-    val m_axi_bresp_i = Input(UInt(2.W))
 
   })
 
@@ -121,7 +88,6 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   val io = IO(new Bundle {
     val core = new MatrixCoreIO(p)
     val dtcm = new MatrixDtcmIO
-    val axi = new AxiMasterIO(32, p.matrixAxiDataBits, 1)
   })
 
   val matrixCore = Module(new MatrixCoreBlackBox(p))
@@ -162,7 +128,6 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   io.core.status.busy := matrixCore.io.busy_o
   io.core.status.done := matrixCore.io.done_valid_o
   io.core.status.doneIsMemory := matrixCore.io.done_is_mem_o
-  io.core.status.illegal := matrixCore.io.done_illegal_o
   io.core.status.doneRobAge := matrixCore.io.done_rob_age_o.asTypeOf(new RobAge(p))
 
   io.core.csr.xmsat_set.valid := matrixCore.io.xmsat_set_valid_o
@@ -180,49 +145,4 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   io.dtcm.write.bits.data := matrixCore.io.dtcm_write_data_o
   io.dtcm.write.bits.mask := matrixCore.io.dtcm_write_mask_o
   matrixCore.io.dtcm_write_ready_i := io.dtcm.write.ready
-
-  // STORE retains its separate AXI master until the write-path migration.
-  io.axi.write.addr.valid := matrixCore.io.m_axi_awvalid_o
-  io.axi.write.addr.bits.addr := matrixCore.io.m_axi_awaddr_o
-  io.axi.write.addr.bits.prot := 0.U
-  io.axi.write.addr.bits.id := matrixCore.io.m_axi_awid_o
-  io.axi.write.addr.bits.len := matrixCore.io.m_axi_awlen_o
-  io.axi.write.addr.bits.size := matrixCore.io.m_axi_awsize_o
-  io.axi.write.addr.bits.burst := matrixCore.io.m_axi_awburst_o
-  io.axi.write.addr.bits.lock := 0.U
-  io.axi.write.addr.bits.cache := 0.U
-  io.axi.write.addr.bits.qos := 0.U
-  io.axi.write.addr.bits.region := 0.U
-  matrixCore.io.m_axi_awready_i := io.axi.write.addr.ready
-
-  io.axi.write.data.valid := matrixCore.io.m_axi_wvalid_o
-  io.axi.write.data.bits.data := matrixCore.io.m_axi_wdata_o
-  io.axi.write.data.bits.strb := matrixCore.io.m_axi_wstrb_o
-  io.axi.write.data.bits.last := matrixCore.io.m_axi_wlast_o
-  matrixCore.io.m_axi_wready_i := io.axi.write.data.ready
-
-  matrixCore.io.m_axi_bvalid_i := io.axi.write.resp.valid
-  matrixCore.io.m_axi_bid_i := io.axi.write.resp.bits.id
-  matrixCore.io.m_axi_bresp_i := io.axi.write.resp.bits.resp
-  io.axi.write.resp.ready := matrixCore.io.m_axi_bready_o
-
-  io.axi.read.addr.valid := matrixCore.io.m_axi_arvalid_o
-  io.axi.read.addr.bits.addr := matrixCore.io.m_axi_araddr_o
-  io.axi.read.addr.bits.prot := 0.U
-  io.axi.read.addr.bits.id := matrixCore.io.m_axi_arid_o
-  io.axi.read.addr.bits.len := matrixCore.io.m_axi_arlen_o
-  io.axi.read.addr.bits.size := matrixCore.io.m_axi_arsize_o
-  io.axi.read.addr.bits.burst := matrixCore.io.m_axi_arburst_o
-  io.axi.read.addr.bits.lock := 0.U
-  io.axi.read.addr.bits.cache := 0.U
-  io.axi.read.addr.bits.qos := 0.U
-  io.axi.read.addr.bits.region := 0.U
-  matrixCore.io.m_axi_arready_i := io.axi.read.addr.ready
-
-  matrixCore.io.m_axi_rvalid_i := io.axi.read.data.valid
-  matrixCore.io.m_axi_rdata_i := io.axi.read.data.bits.data
-  matrixCore.io.m_axi_rid_i := io.axi.read.data.bits.id
-  matrixCore.io.m_axi_rresp_i := io.axi.read.data.bits.resp
-  matrixCore.io.m_axi_rlast_i := io.axi.read.data.bits.last
-  io.axi.read.data.ready := matrixCore.io.m_axi_rready_o
 }

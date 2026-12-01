@@ -19,7 +19,6 @@ module MatrixCore_tb;
 
     logic         busy_o;
     logic         done_valid_o;
-    logic         done_illegal_o;
 
     logic         xmsat_set_valid_o;
     logic         xmsat_set_bits_o;
@@ -56,7 +55,6 @@ module MatrixCore_tb;
         .cfg_xmsaten_i(cfg_xmsaten_i),
         .busy_o(busy_o),
         .done_valid_o(done_valid_o),
-        .done_illegal_o(done_illegal_o),
         .xmsat_set_valid_o(xmsat_set_valid_o),
         .xmsat_set_bits_o(xmsat_set_bits_o),
         .tile_dbg_wr_en_i(tile_dbg_wr_en_i),
@@ -219,18 +217,10 @@ module MatrixCore_tb;
         end
     endtask
 
-    task automatic wait_done_and_check(
-        input bit expected_illegal,
-        input bit expected_sat
-    );
+    task automatic wait_done_and_check(input bit expected_sat);
         begin
             wait (done_valid_o === 1'b1);
             #1;
-
-            if (done_illegal_o !== expected_illegal) begin
-                $display("TB ERROR: done_illegal_o got=%0b exp=%0b", done_illegal_o, expected_illegal);
-                error_count = error_count + 1;
-            end
 
             if (xmsat_set_valid_o !== expected_sat) begin
                 $display("TB ERROR: xmsat_set_valid_o got=%0b exp=%0b", xmsat_set_valid_o, expected_sat);
@@ -309,7 +299,7 @@ module MatrixCore_tb;
             dbg_write_acc(2'd0, acc_init);
 
             issue_cmd(2'd0, 3'd0, 3'd1, 3'd4);
-            wait_done_and_check(1'b0, 1'b0);
+            wait_done_and_check(1'b0);
             dbg_read_acc(2'd0, acc_got);
 
             check_acc_elem(1, acc_got, 0, 0, 32'sd70);
@@ -359,7 +349,7 @@ module MatrixCore_tb;
             dbg_write_acc(2'd1, acc_init);
 
             issue_cmd(2'd0, 3'd2, 3'd3, 3'd5);
-            wait_done_and_check(1'b0, 1'b0);
+            wait_done_and_check(1'b0);
             dbg_read_acc(2'd1, acc_got);
 
             check_acc_elem(2, acc_got, 0, 0, 32'sd32);
@@ -398,7 +388,7 @@ module MatrixCore_tb;
             dbg_write_acc(2'd2, acc_init);
 
             issue_cmd(2'd0, 3'd1, 3'd2, 3'd6);
-            wait_done_and_check(1'b0, 1'b1);
+            wait_done_and_check(1'b1);
             dbg_read_acc(2'd2, acc_got);
 
             check_acc_elem(3, acc_got, 0, 0, 32'sh7fff_ffff);
@@ -432,7 +422,7 @@ module MatrixCore_tb;
             dbg_write_acc(2'd3, acc_init);
 
             issue_cmd(2'd0, 3'd0, 3'd1, 3'd7);
-            wait_done_and_check(1'b1, 1'b0);
+            wait_done_and_check(1'b0);
             dbg_read_acc(2'd3, acc_got);
 
             check_acc_elem(4, acc_got, 0, 0, 32'sd1234);

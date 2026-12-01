@@ -2,9 +2,8 @@
 set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo_dir"
-bazel test \
-    //tests/cocotb:matrix_cpu_dma_c_load_store \
-    //tests/cocotb:matrix_cpu_dma_c_load_store_backpressure \
-    //tests/cocotb:matrix_cpu_dma_c_mzero_store \
-    //tests/cocotb:matrix_cpu_dma_c_mzero_store_backpressure \
-    --test_output=errors --nocache_test_results "$@"
+bash tests/cocotb/run_matrix_dma_done.sh
+bash tests/cocotb/run_matrix_dma_dtcm_load.sh "$@"
+bash tests/cocotb/run_matrix_core_dtcm_load.sh
+bash tests/cocotb/run_matrix_dma_dtcm_store.sh
+bash tests/cocotb/run_matrix_core_dtcm_store.sh
