@@ -528,6 +528,8 @@ cocotb_test_suite(
 coralnpu_v2_binary(
     name = "matrix_c_api_dtcm_gemm_program",
     srcs = ["matrix_c_api_dtcm_gemm_program.cc"],
+    dtcm_size_kbytes = 1088,
+    scalar_dtcm_size_kbytes = 64,
     hdrs = [
         "//include:coral_matrix.h",
         "//include:coral_matrix_gemm.h",
@@ -539,6 +541,8 @@ coralnpu_v2_binary(
     name = "matrix_c_api_dtcm_gemm_high_program",
     srcs = ["matrix_c_api_dtcm_gemm_program.cc"],
     defines = ["GEMM_HIGH_ADDRESS=1"],
+    dtcm_size_kbytes = 1088,
+    scalar_dtcm_size_kbytes = 64,
     hdrs = [
         "//include:coral_matrix.h",
         "//include:coral_matrix_gemm.h",
@@ -669,6 +673,8 @@ GEMM_ANY_SHAPES = [
         name = "matrix_c_api_gemm_m%d_n%d_k%d_program" % (m, n, k),
         srcs = ["matrix_c_api_gemm_any_program.cc"],
         defines = ["GEMM_M=%d" % m, "GEMM_N=%d" % n, "GEMM_K=%d" % k],
+        dtcm_size_kbytes = 1088,
+        scalar_dtcm_size_kbytes = 64,
         hdrs = [
             "//include:coral_matrix.h",
             "//include:coral_matrix_gemm.h",

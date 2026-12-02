@@ -215,6 +215,7 @@ def coralnpu_v2_binary(
         semihosting = False,
         itcm_size_kbytes = 8,
         dtcm_size_kbytes = 256,
+        scalar_dtcm_size_kbytes = 0,
         word_size = 32,
         linker_script = None,
         stack_size_bytes = 128,
@@ -231,6 +232,7 @@ def coralnpu_v2_binary(
       semihosting: Enable htif-style semihosting
       itcm_size_kbytes: Size of ITCM in KBytes.
       dtcm_size_kbytes: Size of DTCM in KBytes.
+      scalar_dtcm_size_kbytes: Optional DTCM tail reserved for scalar data and stack.
       stack_size_bytes: Size of stack in bytes.
       **kwargs: Additional arguments forward to cc_binary.
     Emits rules:
@@ -250,11 +252,12 @@ def coralnpu_v2_binary(
     if linker_script == None:
         _DEFAULT_ITCM_SIZE_KBYTES = 8
         _DEFAULT_DTCM_SIZE_KBYTES = 256
+        _DEFAULT_SCALAR_DTCM_SIZE_KBYTES = 0
         _DEFAULT_STACK_SIZE_BYTES = 128
 
         linker_script_suffix = ""
-        if itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES:
-            linker_script_suffix = "_ITCM%dKB_DTCM%dKB_STACK%d" % (itcm_size_kbytes, dtcm_size_kbytes, stack_size_bytes)
+        if itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or scalar_dtcm_size_kbytes != _DEFAULT_SCALAR_DTCM_SIZE_KBYTES or stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES:
+            linker_script_suffix = "_ITCM%dKB_DTCM%dKB_SCALAR%dKB_STACK%d" % (itcm_size_kbytes, dtcm_size_kbytes, scalar_dtcm_size_kbytes, stack_size_bytes)
 
         linker_script_name = name + linker_script_suffix + "_linker_script"
         linker_script_output_file = name + linker_script_suffix + ".ld"
@@ -265,6 +268,7 @@ def coralnpu_v2_binary(
             out = linker_script_output_file,
             itcm_size_kbytes = itcm_size_kbytes,
             dtcm_size_kbytes = dtcm_size_kbytes,
+            scalar_dtcm_size_kbytes = scalar_dtcm_size_kbytes,
             stack_size_bytes = stack_size_bytes,
         )
         linker_script = ":" + linker_script_output_file

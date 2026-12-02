@@ -4,6 +4,7 @@
 
 MEMORY {
     ITCM(rx): ORIGIN = 0x00000000, LENGTH = @@ITCM_LENGTH@@K
+    @@MATRIX_DTCM_MEMORY@@
     DTCM(rw): ORIGIN = @@DTCM_ORIGIN@@, LENGTH = @@DTCM_LENGTH@@K
     EXTMEM(rw): ORIGIN = 0x20000000, LENGTH = 4096K
 }
@@ -53,6 +54,8 @@ SECTIONS {
       *(.data.rel.ro.*)
       . = ALIGN(16);
     } > ITCM
+
+    @@MATRIX_DTCM_SECTION@@
 
     /* Static Thread Local Storage template */
     .tdata : {

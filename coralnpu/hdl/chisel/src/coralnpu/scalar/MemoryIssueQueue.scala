@@ -5,18 +5,11 @@ import chisel3.util._
 import common._
 import coralnpu.matrix.MatrixMemShape
 
-// 从已锁存的 LSU 操作元数据生成 Tracker 使用的整条指令地址包络。
-object LsuMemoryOrderRange {
+// 标量访存范围：按操作码确定 1/2/4B，范围端点均为包含式。
+object ScalarMemoryOrderRange {
     def apply(uop: LsuUOp, p: Parameters): MemoryOrderRequest = {
         val request = Wire(new MemoryOrderRequest(p))
         val addressBits = MemoryOrderTracker.AddressBits
-        // 识别访存类型
-        val isVector = LsuOp.isVector(uop.op)
-        val isIndexed = LsuOp.isIndexedVector(uop.op)
-        val isUnit = uop.op.isOneOf(LsuOp.VLOAD_UNIT, LsuOp.VSTORE_UNIT)
-        val isStrided = uop.op.isOneOf(LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED)
-
-        // 标量范围。
         val scalarBytes = MuxCase(1.U(3.W), Seq(
             uop.op.isOneOf(LsuOp.LH, LsuOp.LHU, LsuOp.SH) -> 2.U,
             uop.op.isOneOf(LsuOp.LW, LsuOp.SW, LsuOp.FLOAT) -> 4.U,
@@ -25,7 +18,23 @@ object LsuMemoryOrderRange {
         val scalarStart = uop.addr(addressBits - 1, 0)
         val scalarEnd = scalarStart + (scalarBytes - 1.U)
 
-        // 向量地址计算： ai 写的 全是组合逻辑 一堆20位 加法器， 后续优化
+        request.robAge := uop.robAge
+        request.isStore := uop.store
+        request.hasAccess := true.B
+        request.addressKnown := true.B
+        request.rangeStart := scalarStart
+        request.rangeEnd := scalarEnd
+        request
+    }
+}
+
+// RVV 整条指令的地址包络；Indexed 等无法提前确定地址的操作保守标为未知。
+object VectorMemoryOrderRange {
+    def apply(uop: LsuUOp, p: Parameters): MemoryOrderRequest = {
+        val request = Wire(new MemoryOrderRequest(p))
+        val addressBits = MemoryOrderTracker.AddressBits
+        val isIndexed = LsuOp.isIndexedVector(uop.op)
+        val isStrided = uop.op.isOneOf(LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED)
         val vl = uop.vl.getOrElse(0.U)
         // Indexed 的 sew 描述索引宽度；其它向量访存由 elemWidth 描述数据宽度。
         val widthCode = Mux(isIndexed, uop.sew.getOrElse(0.U),
@@ -42,37 +51,35 @@ object LsuMemoryOrderRange {
         val fields = uop.nfields.getOrElse(0.U) +& 1.U  // 4
         val maskBytes = (vl +& 7.U) >> 3                // 6
         val unitSpanBytes = (vl << elemShift) * fields  // 15
-        // vl <= VLEN，因此 vl-1 最大为 VLEN-1；当前 VLEN=128 时只需 7 位。
-        val vlIndexBits = math.max(1, log2Ceil(p.rvvVlen))
+        
         val stride = uop.data(11, 0)
-        val lastElementIndex = (vl.pad(vlIndexBits) - 1.U)(vlIndexBits - 1, 0)
-        val stridedLastOffsetProduct = Mux(vl === 0.U, 0.U, lastElementIndex * stride)
-        val stridedLastOffset = stridedLastOffsetProduct.pad(addressBits)
         val fieldSpanBytes = fields << elemShift
-        val stridedSpanBytes = stridedLastOffset + fieldSpanBytes
-        // Tracker 比较连续包络；strided 范围会包含元素之间未访问的空隙。
-        val vectorSpanBytes = Mux(uop.maskOperation.getOrElse(false.B), maskBytes,
-            Mux(isUnit, unitSpanBytes, stridedSpanBytes))
+        // 跨步终点扩大到下一组起点，省去乘法前的 vl-1 和乘法后的字段跨度加法。
+        // 仅当非负 stride 可用 12 位表示且不小于字段组大小时，该包络才可信。
+        val stridedRangeKnown = !uop.data(31, 12).orR && stride >= fieldSpanBytes
+        val stridedSpanBytes = vl * stride
+        val contiguousSpanBytes = Mux(uop.maskOperation.getOrElse(false.B), maskBytes,
+            unitSpanBytes)
+        val rangeOffset = Mux(isStrided, stridedSpanBytes.pad(addressBits),
+            (contiguousSpanBytes - 1.U).pad(addressBits))
         val vectorStart = uop.addr(addressBits - 1, 0)
-        // start + span - 1 改写为 (start - 1) + span，使减一与 span 计算并行。
-        val vectorStartMinusOne = vectorStart - 1.U(addressBits.W)
-        val vectorEnd = vectorStartMinusOne + vectorSpanBytes
+        // 保留进位检测本地地址空间溢出，不能把回绕后的终点作为可信范围。
+        val vectorEndWithCarry = vectorStart +& rangeOffset
+        val vectorEnd = vectorEndWithCarry(addressBits - 1, 0)
 
-        val hasSemanticAccess = !isVector || uop.wholeRegister.getOrElse(false.B) || vl =/= 0.U
-        // Indexed 地址取决于索引数据；负 stride 和 whole-register 也不在此处推导精确包络。
+        val hasSemanticAccess = uop.wholeRegister.getOrElse(false.B) || vl =/= 0.U
+        // Indexed、whole-register 及不满足跨步约束的操作按未知地址检查。
         val vectorRangeKnown = !isIndexed &&
             !uop.wholeRegister.getOrElse(false.B) &&
-            !(isStrided && uop.data(31))
+            (!isStrided || stridedRangeKnown) && !vectorEndWithCarry(addressBits)
 
         request.robAge := uop.robAge
         request.isStore := uop.store
         request.hasAccess := hasSemanticAccess
-        request.addressKnown := !hasSemanticAccess || !isVector ||
-            (!isIndexed && vectorRangeKnown)
+        request.addressKnown := !hasSemanticAccess || vectorRangeKnown
         // Tracker 使用当前本地内存映射的地址位宽，范围端点均为包含式。
-        request.rangeStart := scalarStart
-        request.rangeEnd := Mux(isVector,
-            Mux(hasSemanticAccess, vectorEnd, vectorStart), scalarEnd)
+        request.rangeStart := vectorStart
+        request.rangeEnd := Mux(hasSemanticAccess, vectorEnd, vectorStart)
         request
     }
 }
@@ -166,7 +173,14 @@ class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
     private val candidateEntryIndex = candidateIndex.pad(entryIndexBits)
     private val candidate = entries(candidateEntryIndex)
     private val candidateTracked = tracked(candidateIndex)
-    private val lsuRequest = LsuMemoryOrderRange(MemoryIssueEntry.toLsu(candidate, p), p)
+    private val candidateUop = MemoryIssueEntry.toLsu(candidate, p)
+    private val scalarRequest = ScalarMemoryOrderRange(candidateUop, p)
+    private val lsuRequest = if (p.enableRvv) {
+        Mux(LsuOp.isVector(candidateUop.op),
+            VectorMemoryOrderRange(candidateUop, p), scalarRequest)
+    } else {
+        scalarRequest
+    }
     private val candidateRequest = if (p.enableMatrix) {
         Mux(candidate.isMatrix, MatrixMemoryOrderRange(candidate, p), lsuRequest)
     } else {

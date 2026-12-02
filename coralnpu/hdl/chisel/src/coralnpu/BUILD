@@ -282,6 +282,21 @@ chisel_test(
 )
 
 chisel_test(
+    name = "coralnpu_memory_issue_tests",
+    size = "large",
+    srcs = [
+        "scalar/MemoryIssueUnitTest.scala",
+        "scalar/VectorMemoryOrderRangeTest.scala",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_matrix",
+        ":coralnpu_rvv",
+        ":coralnpu_scalar",
+    ],
+)
+
+chisel_test(
     name = "coralnpu_uncached_fetch_tests",
     size = "medium",
     srcs = [

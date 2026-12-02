@@ -26,7 +26,29 @@ def _generate_linker_script_impl(ctx):
     dtcm_origin_default = "0x00010000"
     dtcm_origin_highmem = "0x00100000"
     dtcm_origin = dtcm_origin_default
-    if ctx.attr.itcm_size_kbytes != itcm_size_kbytes_default or ctx.attr.dtcm_size_kbytes != dtcm_size_kbytes_default:
+    dtcm_length = ctx.attr.dtcm_size_kbytes
+    matrix_dtcm_memory = ""
+    matrix_dtcm_section = ""
+    scalar_dtcm_size_kbytes = ctx.attr.scalar_dtcm_size_kbytes
+    if scalar_dtcm_size_kbytes:
+        if scalar_dtcm_size_kbytes >= ctx.attr.dtcm_size_kbytes:
+            fail("scalar_dtcm_size_kbytes must be smaller than dtcm_size_kbytes")
+        # Match CoralMemoryMap's 64 KiB-aligned DTCM base in the split layout.
+        dtcm_base = max(0x00010000, ctx.attr.itcm_size_kbytes * 1024)
+        dtcm_base = (dtcm_base + 0xFFFF) & ~0xFFFF
+        matrix_dtcm_size_kbytes = ctx.attr.dtcm_size_kbytes - scalar_dtcm_size_kbytes
+        scalar_dtcm_base = dtcm_base + matrix_dtcm_size_kbytes * 1024
+        matrix_dtcm_memory = "MATRIX_DTCM(rw): ORIGIN = %d, LENGTH = %dK" % (dtcm_base, matrix_dtcm_size_kbytes)
+        matrix_dtcm_section = """.matrix_data : ALIGN(64) {
+        __matrix_data_start__ = .;
+        *(.matrix_data)
+        *(.matrix_data.*)
+        . = ALIGN(64);
+        __matrix_data_end__ = .;
+    } > MATRIX_DTCM"""
+        dtcm_origin = str(scalar_dtcm_base)
+        dtcm_length = scalar_dtcm_size_kbytes
+    elif ctx.attr.itcm_size_kbytes != itcm_size_kbytes_default or ctx.attr.dtcm_size_kbytes != dtcm_size_kbytes_default:
         dtcm_origin = dtcm_origin_highmem
 
     stack_size_bytes_default = 128
@@ -34,8 +56,10 @@ def _generate_linker_script_impl(ctx):
 
     substitutions = {
         "@@ITCM_LENGTH@@": str(ctx.attr.itcm_size_kbytes),
-        "@@DTCM_LENGTH@@": str(ctx.attr.dtcm_size_kbytes),
+        "@@DTCM_LENGTH@@": str(dtcm_length),
         "@@DTCM_ORIGIN@@": dtcm_origin,
+        "@@MATRIX_DTCM_MEMORY@@": matrix_dtcm_memory,
+        "@@MATRIX_DTCM_SECTION@@": matrix_dtcm_section,
         "@@STACK_SIZE@@": str(stack_size),
     }
 
@@ -52,6 +76,7 @@ generate_linker_script = rule(
         "out": attr.output(mandatory = True),
         "itcm_size_kbytes": attr.int(mandatory = True),
         "dtcm_size_kbytes": attr.int(mandatory = True),
+        "scalar_dtcm_size_kbytes": attr.int(default = 0),
         "stack_size_bytes": attr.int(default = 128),
     },
 )
