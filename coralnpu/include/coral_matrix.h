@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /*
- * CoralNPU matrix instructions use the standard RISC-V custom-0 opcode.
+ * CoralNPU matrix instructions use the standard RISC-V custom-1 opcode.
  * This header is a C bring-up interface; it does not require gas support for
  * Coral mnemonics and emits the frozen instruction words directly.
  */

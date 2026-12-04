@@ -95,6 +95,10 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val core_reset = Mux(io.te, (!io.aresetn.asBool).asAsyncReset, (csr.io.reset || dm.io.ndmreset).asAsyncReset)
         // module Core 
         val core = withClockAndReset(cg.io.clk_o, core_reset) { Core(p, coreModuleName) }
+        // The DDR TMA engine will connect here; no command is accepted yet.
+        core.io.tma.command.ready := false.B
+        core.io.tma.completion.valid := false.B
+        core.io.tma.completion.bits := 0.U.asTypeOf(core.io.tma.completion.bits)
         // Keep the core clock available for abstract debug commands after
         // OpenOCD has observed the halt and deasserted haltreq.
         cg.io.enable := io.irq || (!csr.io.cg && !core.io.wfi) ||
@@ -220,6 +224,12 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
             dtcm.io.wdata2 := 0.U
             dtcm.io.wmask2 := 0.U
         }
+        // TMA is added as a DTCM client before its execution unit is integrated.
+        dtcm.io.tma.request.valid := false.B
+        dtcm.io.tma.request.bits.write := false.B
+        dtcm.io.tma.request.bits.addr := 0.U
+        dtcm.io.tma.request.bits.data := 0.U
+        dtcm.io.tma.request.bits.mask := 0.U
         val dtcmArbiter = Module(new FabricArbiter(p, tcmPortCount))
         dtcmArbiter.io.port <> dtcmWrapper.io.fabric
         dtcmArbiter.io.source(0).readDataAddr := MakeValid(

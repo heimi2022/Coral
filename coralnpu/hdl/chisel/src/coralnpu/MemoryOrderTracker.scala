@@ -26,6 +26,9 @@ class MemoryOrderRequest(p: Parameters) extends Bundle {
   // 范围端点均为包含式地址。
   val rangeStart = UInt(MemoryOrderTracker.AddressBits.W)
   val rangeEnd = UInt(MemoryOrderTracker.AddressBits.W)
+  // 可选的只读描述符 64B 行号，避免再保存字节范围起止地址。
+  val secondaryValid = Bool()
+  val secondaryLine = UInt((MemoryOrderTracker.AddressBits - 6).W)
 }
 
 // 队列提交候选项时说明它是否已经登记为 QUEUED。
@@ -80,27 +83,41 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
     // and allocation writes independent and gives the allocator a one-cycle boundary.
     // 完成当拍不复用槽位，避免同周期完成和分配之间产生写入优先级歧义。
     private val freeSlots = VecInit((0 until depth).map(i => !valid(i)))
-    private val hasFreeSlot = freeSlots.asUInt.orR
+    private val freeCount = PopCount(freeSlots)
+    private val requiredSlots = Mux(io.candidate.bits.request.secondaryValid, 2.U, 1.U)
+    private val hasEnoughSlots = freeCount >= requiredSlots
     private val allocIndex = PriorityEncoder(freeSlots.asUInt)
+    private val secondFreeSlots = VecInit((0 until depth).map(i =>
+      freeSlots(i) && i.U =/= allocIndex))
+    private val secondAllocIndex = PriorityEncoder(secondFreeSlots.asUInt)
 
     private val conflicts = (0 until depth).map { i =>
         // 严格的年龄比较会自然排除重查项自身，无需额外的槽位标识。
         val older = valid(i) && !completeMatches(i) &&
         RobAge.olderThan(ages(i), io.candidate.bits.request.robAge)
-        // 只要已有操作或当前操作是 Store，就需要进行顺序检查。
-        val orderingRelevant = stores(i) || io.candidate.bits.request.isStore
-        // 两条指令均有访问时，未知地址保守视为重叠。
-        val rangesOverlap = io.candidate.bits.request.hasAccess && hasAccess(i) &&
-        (!io.candidate.bits.request.addressKnown || !addressKnown(i) ||
-        (rangeStarts(i) <= io.candidate.bits.request.rangeEnd &&
-            io.candidate.bits.request.rangeStart <= rangeEnds(i)))
-        older && orderingRelevant && rangesOverlap
+        val candidate = io.candidate.bits.request
+        val primaryStartLine = rangeStarts(i)(MemoryOrderTracker.AddressBits - 1, 6)
+        val primaryEndLine = rangeEnds(i)(MemoryOrderTracker.AddressBits - 1, 6)
+        val primaryOverlap = candidate.hasAccess && hasAccess(i) &&
+            (!candidate.addressKnown || !addressKnown(i) ||
+                (rangeStarts(i) <= candidate.rangeEnd &&
+                    candidate.rangeStart <= rangeEnds(i)))
+        val candidateSecondaryOverlap = candidate.secondaryValid && hasAccess(i) &&
+            (!addressKnown(i) ||
+                (primaryStartLine <= candidate.secondaryLine &&
+                    candidate.secondaryLine <= primaryEndLine))
+        // Stored descriptors already occupy ordinary range slots. Compare each
+        // slot against the candidate's data range and optional read-only line.
+        val dataDataConflict = primaryOverlap &&
+            (stores(i) || candidate.isStore)
+        val olderDataCandidateSecondaryConflict = candidateSecondaryOverlap && stores(i)
+        older && (dataDataConflict || olderDataCandidateSecondaryConflict)
     }.reduce(_ || _)
 
     io.conflict := conflicts
     private val issue = io.candidate.valid && !conflicts && io.issueReady &&
-        (io.candidate.bits.tracked || hasFreeSlot)
-    private val reserve = io.candidate.valid && !io.candidate.bits.tracked && hasFreeSlot &&
+        (io.candidate.bits.tracked || hasEnoughSlots)
+    private val reserve = io.candidate.valid && !io.candidate.bits.tracked && hasEnoughSlots &&
         (conflicts || !io.issueReady)
     private val allocate = (issue && !io.candidate.bits.tracked) || reserve
     private val promote = issue && io.candidate.bits.tracked
@@ -113,22 +130,31 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
     })
 
   for (i <- 0 until depth) {
-    // allocate 时只会写入一个空槽。
-    val allocMatches = allocate && allocIndex === i.U
+    // TMA 的两个范围在同一个时钟沿写入两个不同的空槽。
+    val allocPrimary = allocate && allocIndex === i.U
+    val allocSecondary = allocate && io.candidate.bits.request.secondaryValid &&
+      secondAllocIndex === i.U
+    val allocMatches = allocPrimary || allocSecondary
+    val descriptorStart = Cat(io.candidate.bits.request.secondaryLine, 0.U(6.W))
+    val descriptorEnd = descriptorStart + 63.U
     when(allocMatches) {
       valid(i) := true.B
       ages(i) := io.candidate.bits.request.robAge
-      stores(i) := io.candidate.bits.request.isStore
+      stores(i) := Mux(allocPrimary, io.candidate.bits.request.isStore, false.B)
     }.elsewhen(completeMatches(i)) {
       // 完成记录只清除 valid；槽位的旧数据无需额外清零。
       valid(i) := false.B
     }
 
     when(allocMatches) {
-      addressKnown(i) := io.candidate.bits.request.addressKnown
-      hasAccess(i) := io.candidate.bits.request.hasAccess
-      rangeStarts(i) := io.candidate.bits.request.rangeStart
-      rangeEnds(i) := io.candidate.bits.request.rangeEnd
+      addressKnown(i) := Mux(allocPrimary,
+        io.candidate.bits.request.addressKnown, true.B)
+      hasAccess(i) := Mux(allocPrimary,
+        io.candidate.bits.request.hasAccess, true.B)
+      rangeStarts(i) := Mux(allocPrimary,
+        io.candidate.bits.request.rangeStart, descriptorStart)
+      rangeEnds(i) := Mux(allocPrimary,
+        io.candidate.bits.request.rangeEnd, descriptorEnd)
     }
 
     when(allocMatches) {
@@ -144,14 +170,15 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
   }
 
   when(allocate) {
-    assert(hasFreeSlot)
+    assert(hasEnoughSlots)
     assert(!io.candidate.bits.request.addressKnown ||
       io.candidate.bits.request.rangeStart <= io.candidate.bits.request.rangeEnd)
   }
 
   when(promote) {
-    // promote 必须命中一条当前仍处于 QUEUED 的记录，不能重复提升或提升已释放项。
-    assert((0 until depth).map(i => promoteMatches(i) && queued(i)).reduce(_ || _))
+    // Each range slot for the queued command must be promoted together.
+    assert(PopCount(promoteMatches) === requiredSlots)
+    assert((0 until depth).map(i => !promoteMatches(i) || queued(i)).reduce(_ && _))
   }
 
 }

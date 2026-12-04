@@ -31,6 +31,8 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
     })
 
     val rob = Module(new RetirementBuffer(p, mini = false))
+    rob.io.tmaInstr := VecInit.fill(p.instructionLanes)(false.B)
+    rob.io.tmaComplete := 0.U.asTypeOf(rob.io.tmaComplete)
     rob.io.pcQuery := io.pcQuery
     io.pcResponse := rob.io.pcResponse
     rob.io.fault := 0.U.asTypeOf(rob.io.fault)

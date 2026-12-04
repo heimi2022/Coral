@@ -47,6 +47,7 @@ class SCore(p: Parameters) extends Module {
 
         // matrix
         val matrixcore = Option.when(p.enableMatrix)(Flipped(new MatrixCoreIO(p)))
+        val tma = new TmaCoreIO(p)
 
         val iflush = new IFlushIO(p)
         val dflush = new DFlushIO(p)
@@ -73,14 +74,24 @@ class SCore(p: Parameters) extends Module {
     val lsu = Lsu(p)
     // Scalar/RVV execution and MatrixDma share one memory issue unit.
     val memoryIssue = Module(new MemoryIssueUnit(p))
+    memoryIssue.io.tmaReq <> dispatch.io.tma
+    io.tma.command <> memoryIssue.io.tmaIssue
     lsu.io.issue <> memoryIssue.io.lsuIssue
     memoryIssue.io.complete := lsu.io.memoryOrderComplete
-    val memoryActive = memoryIssue.io.pending || lsu.io.active ||
+    val memoryActive = memoryIssue.io.pending || memoryIssue.io.tmaActive || lsu.io.active ||
         io.matrixcore.map(_.status.busy).getOrElse(false.B)
 
     val fault_manager = Module(new FaultManager(p))
     val retirement_buffer = Module(new RetirementBuffer(p, mini = !p.useRetirementBuffer))
     val rob_io = retirement_buffer.io
+    // LSU has priority on the shared memory-fault path; TMA holds its completion.
+    io.tma.completion.ready := !io.tma.completion.bits.fault || !lsu.io.fault.valid
+    rob_io.tmaComplete.valid := io.tma.completion.fire
+    rob_io.tmaComplete.bits := io.tma.completion.bits
+    rob_io.tmaInstr := VecInit((0 until p.instructionLanes).map(i =>
+        if (i == 0) dispatch.io.tma.fire else false.B))
+    memoryIssue.io.tmaComplete.valid := io.tma.completion.fire
+    memoryIssue.io.tmaComplete.bits := io.tma.completion.bits.robAge
     // LSU 异常仍在 ROB 中时，用其物理槽位查询原始指令 PC。
     rob_io.pcQuery.valid := lsu.io.fault.valid
     rob_io.pcQuery.bits := lsu.io.faultRobIndex.bits
@@ -117,7 +128,9 @@ class SCore(p: Parameters) extends Module {
         })
     }
     rob_io.fault := fault_manager.io.out
-    rob_io.memoryFaultIndex := lsu.io.faultRobIndex
+    rob_io.memoryFaultIndex.valid := lsu.io.faultRobIndex.valid || rob_io.tmaFault.valid
+    rob_io.memoryFaultIndex.bits := Mux(lsu.io.faultRobIndex.valid,
+        lsu.io.faultRobIndex.bits, io.tma.completion.bits.robAge.index)
     // Store 完成只需物理槽位；完成前 ROB 不会释放或复用该槽位。
     rob_io.storeComplete := lsu.io.storeComplete
 
@@ -233,7 +246,7 @@ class SCore(p: Parameters) extends Module {
         fault_manager.io.in.undef(i).inst := dispatch.io.inst(i).bits.inst
         fault_manager.io.in.jal(i).target := dispatch.io.bruTarget(i)
     }
-    fault_manager.io.in.memory_fault := lsuMemoryFault
+    fault_manager.io.in.memory_fault := Mux(lsuMemoryFault.valid, lsuMemoryFault, rob_io.tmaFault)
     if (p.enableRvv) {
         fault_manager.io.in.rvv_fault.get.valid := io.rvvcore.get.trap.valid
         fault_manager.io.in.rvv_fault.get.bits.mepc := io.rvvcore.get.trap.bits.pc

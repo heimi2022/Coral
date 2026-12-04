@@ -1,6 +1,12 @@
 package(default_visibility = ["//visibility:public"])
 
 cc_test(
+    name = "coral_tma_descriptor_test",
+    srcs = ["coral_tma_descriptor_test.cc"],
+    deps = ["//include:coral_tma"],
+)
+
+cc_test(
     name = "coral_matrix_gemm_schedule_test",
     srcs = ["coral_matrix_gemm_schedule_test.cc"],
     deps = ["//include:coral_matrix_gemm", "//include:coral_matrix_gemm_layout"],

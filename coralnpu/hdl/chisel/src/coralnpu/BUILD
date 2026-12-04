@@ -90,6 +90,7 @@ chisel_library(
 
 chisel_test(
     name = "coralnpu_retirement_buffer_tests",
+    size = "large",
     srcs = ["RetirementBufferTest.scala"],
     deps = [
         ":coralnpu_base",
@@ -260,6 +261,38 @@ chisel_test(
 )
 
 chisel_test(
+    name = "coralnpu_tma_decode_tests",
+    srcs = ["scalar/TmaDecodeTest.scala"],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_scalar",
+    ],
+)
+
+chisel_test(
+    name = "coralnpu_tma_queue_tests",
+    srcs = ["scalar/TmaQueueTest.scala"],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_matrix",
+        ":coralnpu_rvv",
+        ":coralnpu_scalar",
+    ],
+)
+
+chisel_test(
+    name = "coralnpu_tma_core_tests",
+    size = "large",
+    srcs = ["scalar/TmaCoreTest.scala"],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_matrix",
+        ":coralnpu_rvv",
+        ":coralnpu_scalar",
+    ],
+)
+
+chisel_test(
     name = "coralnpu_scalar_tests",
     size = "large",
     srcs = [
@@ -286,6 +319,7 @@ chisel_test(
     size = "large",
     srcs = [
         "scalar/MemoryIssueUnitTest.scala",
+        "scalar/TmaMemoryOrderRangeTest.scala",
         "scalar/VectorMemoryOrderRangeTest.scala",
     ],
     deps = [

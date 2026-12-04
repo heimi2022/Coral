@@ -58,6 +58,7 @@ class VectorMemoryOrderRangeSpec extends AnyFreeSpec with ChiselSim {
         dut.io.request.hasAccess.expect((vl != 0).B)
         dut.io.request.addressKnown.expect(known.B)
         dut.io.request.rangeStart.expect(base.U)
+      dut.io.request.secondaryValid.expect(false.B)
         if (vl == 0) {
           dut.io.request.rangeEnd.expect(base.U)
         } else if (known) {
@@ -78,6 +79,7 @@ class VectorMemoryOrderRangeSpec extends AnyFreeSpec with ChiselSim {
       dut.io.op.poke(LsuOp.VLOAD_UNIT)
       dut.io.request.addressKnown.expect(true.B)
       dut.io.request.rangeEnd.expect((0x110000 + 16 * 4 * 3 - 1).U)
+      dut.io.request.secondaryValid.expect(false.B)
       dut.io.mask.poke(true.B)
       dut.io.vl.poke(17.U)
       dut.io.request.rangeEnd.expect((0x110000 + 3 - 1).U)

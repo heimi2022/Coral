@@ -115,6 +115,11 @@ class DecodedInstruction(p: Parameters) extends Bundle {
     val flushat = Bool()
     val flushall = Bool()
 
+    // Custom-0 TMA reads DTCM/descriptor addresses from rs1 and shape from rs2.
+    val tma = Bool()
+    // True means DDR -> DTCM; instruction bit 7 is zero for this direction.
+    val tmaDdrToDtcm = Bool()
+
     // Matrix instruction metadata follows the same optional Valid pattern as RVV.
     val matrix = Option.when(p.enableMatrix)(Valid(new MatrixInstruction()))
 
@@ -170,7 +175,7 @@ class DecodedInstruction(p: Parameters) extends Bundle {
     // dispatched on the same cycle.
     def forceSlot0Only(): Bool = {
         isFency() || isCsr() || isRvvConfig() ||
-        isMatrixInstruction()
+        isMatrixInstruction() || tma
     }
 
     // Checks if an instruction is a jump or changes context switch. Instructions
@@ -196,13 +201,13 @@ class DecodedInstruction(p: Parameters) extends Bundle {
 
     def readsRs1(): Bool = {
         isCondBr() || isAluReg() || isAluImm() || isAlu1Bit() || isAlu2Bit() ||
-        isCsr() || isMul() || isDvu() || jalr || floatReadsScalarRs1() ||
+        isCsr() || isMul() || isDvu() || jalr || floatReadsScalarRs1() || tma ||
         (if (p.enableRvv) { rvv.get.valid && rvv.get.bits.readsRs1() } else { false.B }) ||
         (if (p.enableMatrix) { matrix.get.valid && matrix.get.bits.readRs1 } else { false.B })
     }
     def readsRs2(): Bool = {
         isCondBr() || isAluReg() || isAlu2Bit() || isScalarStore() || isCsrReg() ||
-        isMul() || isDvu() ||
+        isMul() || isDvu() || tma ||
         (if (p.enableRvv) { rvv.get.valid && rvv.get.bits.readsRs2() } else { false.B }) ||
         (if (p.enableMatrix) { matrix.get.valid && matrix.get.bits.readRs2 } else { false.B })
     }
@@ -263,6 +268,9 @@ class Dispatch(p: Parameters) extends Module {
         // CSR interface.
         val csr = Valid(new CsrCmd)
 
+        // Operands are captured by MemoryIssueUnit on the same handshake.
+        val tma = Decoupled(new TmaDispatchCommand(p))
+
         // Matrix CSR configuration interface.
         val matrixCfg = Option.when(p.enableMatrix)(Valid(new MatrixCfgCmd(p)))
 
@@ -315,6 +323,10 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
 
     if (p.enableMatrix) { io.matrixCfg.get := MakeInvalid(new MatrixCfgCmd(p)) }
 
+    io.tma.valid := false.B
+    io.tma.bits.robAge := io.robAge(0)
+    io.tma.bits.ddrToDtcm := decodedInsts(0).tmaDdrToDtcm
+
     // Lane 0's scalar operand returns in the cycle after configuration dispatch.
     // Wait for that direct CSR write before capturing another matrix snapshot.
     val matrixCfgPending = io.matrixCfg.map(cfg => RegNext(cfg.valid, false.B)).getOrElse(false.B)
@@ -344,7 +356,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     // Scalar Scoreboard
     val rdAddr = io.inst.map(_.bits.inst(11,7))
     val writesRd = decodedInsts.map(d =>
-        (!d.isScalarStore() && !d.isCondBr() && !d.isMatrixInstruction()) ||
+        (!d.isScalarStore() && !d.isCondBr() && !d.isMatrixInstruction() && !d.tma) ||
         (d.isFloat() && d.floatWritesRd()) ||
         d.rvvWritesRd()
     )
@@ -358,8 +370,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     val comb =  scoreboardScan.map(_ | io.scoreboard.comb)
     val rs1Addr = io.inst.map(_.bits.inst(19,15))
     val rs2Addr = io.inst.map(_.bits.inst(24,20))
-    val usesRs1Regd = decodedInsts.map(d => d.jalr || d.isLsu() || d.isMatrixLoadStore())
-    val usesRs2Regd = decodedInsts.map(d => d.isScalarStore() || d.isMatrixLoadStore())
+    val usesRs1Regd = decodedInsts.map(d => d.jalr || d.isLsu() || d.isMatrixLoadStore() || d.tma)
+    val usesRs2Regd = decodedInsts.map(d => d.isScalarStore() || d.isMatrixLoadStore() || d.tma)
     val readScoreboardRegd = (0 until p.instructionLanes).map(i =>
         MuxOR(usesRs1Regd(i), UIntToOH(rs1Addr(i), 32)) |
         MuxOR(usesRs2Regd(i), UIntToOH(rs2Addr(i), 32)))
@@ -719,6 +731,11 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         }
 
         // -------------------------------------------------------------------------
+        // TMA captures both lane 0 bus operands on the Dispatch handshake.
+        if (i == 0) {
+            io.tma.valid := tryDispatch && d.tma
+        }
+
         // Matrix metadata is formed once by DecodeInstruction.
         if (p.enableMatrix && i == 0) {
             io.matrixCfg.get.valid := tryDispatch && d.isMatrixCfg()
@@ -785,7 +802,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
             io.alu(i).fire, io.bru(i).fire, io.mlu(i).fire, io.dvu(i).fire, io.lsu(i).fire
             ) ++
             Option.when(i == 0)(Seq(
-                io.csr.valid, fenceValid, matrixCfgIssued, matrixIssued, matrixMemIssued, matrixZeroIssued
+                io.csr.valid, fenceValid, matrixCfgIssued, matrixIssued, matrixMemIssued, matrixZeroIssued,
+                io.tma.fire
                 )).getOrElse(Seq()) ++
             Option.when(p.enableRvv)(Seq(
                 io.rvv.get(i).fire)).getOrElse(Seq()) ++
@@ -862,14 +880,16 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
             // Pointer chasing bypass if immediate is zero.
             // Load/Store immediate selection keys off bit5, and RET off bit6.
             val matrixMemory = if (p.enableMatrix && i == 0) io.matrixMem.get.valid else false.B
-            io.busRead(i).valid := io.lsu(i).valid || matrixMemory
-            io.busRead(i).bypass := !matrixMemory && d.inst(31,25) === 0.U &&
+            val directOperands = matrixMemory || d.tma
+            io.busRead(i).valid := io.lsu(i).valid || matrixMemory ||
+                (if (i == 0) io.tma.valid else false.B)
+            io.busRead(i).bypass := !directOperands && d.inst(31,25) === 0.U &&
                 Mux(!d.inst(5) || d.inst(6), d.inst(24,20) === 0.U, d.inst(11,7) === 0.U)
 
             // SB,SH,SW   0100011
             val storeSelect = d.inst(6,3) === 4.U && d.inst(1,0) === 3.U
-            io.busRead(i).immen := !matrixMemory && !d.flushat
-            io.busRead(i).immed := Mux(matrixMemory || d.rvv.map(_.valid).getOrElse(false.B),
+            io.busRead(i).immen := !directOperands && !d.flushat
+            io.busRead(i).immed := Mux(directOperands || d.rvv.map(_.valid).getOrElse(false.B),
                 0.U,
                 Cat(d.imm12(31,5), Mux(storeSelect, d.immst(4,0), d.imm12(4,0))))
     }
@@ -889,6 +909,11 @@ object DecodeInstruction {
         d.immbr  := Cat(Fill(20, op(31)), op(7), op(30,25), op(11,8), 0.U(1.W))
         d.immcsr := op(19,15)
         d.immst  := Cat(Fill(20, op(31)), op(31,25), op(11,7))
+
+        // S-type custom-0 TMA: rs1/rs2 are operands, bit 7 selects direction.
+        // All other immediate/control bits are reserved and must be zero.
+        d.tma := op === BitPat("b0000000_?????_?????_000_0000_?_0001011")
+        d.tmaDdrToDtcm := d.tma && !op(7)
 
         // 各槽保留类别信息供 slot0 interlock 使用；只有 slot0 连接执行端口。
         if (p.enableMatrix) {
@@ -1038,7 +1063,7 @@ object DecodeInstruction {
                         d.mpause, d.mret, d.fencei, d.flushat, d.flushall,
                         d.rvv.map(_.valid).getOrElse(false.B),
                         d.float.map(_.valid).getOrElse(false.B),
-                        d.isMatrixInstruction()
+                        d.isMatrixInstruction(), d.tma
                         )
 
         // 已识别但参数非法的矩阵指令也必须进入非法指令路径。

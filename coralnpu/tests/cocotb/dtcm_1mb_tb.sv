@@ -19,6 +19,13 @@ module dtcm_1mb_tb;
     logic [511:0] wdata2 = '0;
     logic [63:0] wmask2 = '0;
     wire ready2;
+    logic valid3 = 1'b0;
+    logic write3 = 1'b0;
+    logic [14:0] addr3 = '0;
+    logic [511:0] wdata3 = '0;
+    logic [63:0] wmask3 = '0;
+    wire ready3, rvalid3;
+    wire [511:0] rdata3;
     logic [511:0] expected [0:17407];
 
     always #5 clock = ~clock;
@@ -70,6 +77,42 @@ module dtcm_1mb_tb;
         valid1 = 1'b0;
     endtask
 
+    task automatic tma_write(input integer row, input logic [511:0] data);
+        logic accepted;
+        @(negedge clock);
+        valid3 = 1'b1;
+        write3 = 1'b1;
+        addr3 = row;
+        wdata3 = data;
+        wmask3 = '1;
+        do begin
+            #1 accepted = ready3;
+            @(posedge clock);
+        end while (!accepted);
+        expected[row] = data;
+        @(negedge clock);
+        valid3 = 1'b0;
+        write3 = 1'b0;
+    endtask
+
+    task automatic tma_read(input integer row);
+        logic accepted;
+        @(negedge clock);
+        valid3 = 1'b1;
+        write3 = 1'b0;
+        addr3 = row;
+        do begin
+            #1 accepted = ready3;
+            @(posedge clock);
+            #1;
+        end while (!accepted);
+        if (!rvalid3) $fatal(1, "TMA read response missing at row %0d", row);
+        if (rdata3 !== expected[row])
+            $fatal(1, "TMA data mismatch at row %0d", row);
+        @(negedge clock);
+        valid3 = 1'b0;
+    endtask
+
     initial begin
         integer rows [0:5];
         rows[0] = 0;
@@ -87,6 +130,54 @@ module dtcm_1mb_tb;
         end
         for (integer i = 4; i < 6; i++) port0_read(rows[i]);
 
+        // TMA's unified 64-byte port reaches both matrix and scalar SRAMs.
+        tma_write(14'd37, pattern(37));
+        tma_read(14'd37);
+        tma_write(15'd16421, pattern(16421));
+        tma_read(15'd16421);
+        port0_read(16421);
+
+        // Port 0 and TMA serialize when both target the scalar SRAM.
+        begin
+            logic first_port0, first_tma;
+            @(negedge clock);
+            addr0 = 15'd16421;
+            write0 = 1'b0;
+            bank_enable0 = 4'hf;
+            valid3 = 1'b1;
+            write3 = 1'b0;
+            addr3 = 15'd16421;
+            #1;
+            first_port0 = ready0;
+            first_tma = ready3;
+            if (first_port0 == first_tma)
+                $fatal(1, "scalar SRAM arbitration must grant exactly one request");
+            @(posedge clock);
+            #1;
+            if (first_port0 && (!rvalid0 || rdata0 !== expected[16421]))
+                $fatal(1, "port 0 scalar read lost arbitration response");
+            if (first_tma && (!rvalid3 || rdata3 !== expected[16421]))
+                $fatal(1, "TMA scalar read lost arbitration response");
+
+            @(negedge clock);
+            if (first_port0) bank_enable0 = 4'b0000;
+            else valid3 = 1'b0;
+            #1;
+            if (first_port0 && !ready3)
+                $fatal(1, "TMA scalar request did not proceed after port 0");
+            if (first_tma && !ready0)
+                $fatal(1, "port 0 scalar request did not proceed after TMA");
+            @(posedge clock);
+            #1;
+            if (first_port0 && (!rvalid3 || rdata3 !== expected[16421]))
+                $fatal(1, "TMA scalar read response missing after arbitration");
+            if (first_tma && (!rvalid0 || rdata0 !== expected[16421]))
+                $fatal(1, "port 0 scalar read response missing after arbitration");
+            @(negedge clock);
+            bank_enable0 = 4'hf;
+            valid3 = 1'b0;
+        end
+
         // Same cycle: scalar-only port 0 row and matrix read/write on unit 0.
         @(negedge clock);
         addr0 = 15'd16384;
@@ -101,7 +192,7 @@ module dtcm_1mb_tb;
         @(posedge clock);
         if (!ready0 || !ready1 || !ready2)
             $fatal(1, "independent scalar/matrix traffic did not proceed");
-        $display("PASS DTCM_1MB matrix/scalar boundaries and parallel ports");
+        $display("PASS DTCM_1MB TMA matrix/scalar access and port arbitration");
         $finish;
     end
 

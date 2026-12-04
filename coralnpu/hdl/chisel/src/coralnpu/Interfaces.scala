@@ -244,6 +244,35 @@ class FabricIO(p: Parameters) extends Bundle {
   val writeResp = Input(Bool())
 }
 
+// Dispatch metadata; MemoryIssueUnit captures the scalar register operands.
+class TmaDispatchCommand(p: Parameters) extends Bundle {
+  val robAge = new RobAge(p)
+  val ddrToDtcm = Bool()
+}
+
+class TmaCommand(p: Parameters) extends Bundle {
+  val robAge = new RobAge(p)
+  val ddrToDtcm = Bool()
+  // Absolute, 64B-aligned byte address in the local 21-bit address space.
+  val dtcmAddress = UInt(21.W)
+  // Absolute byte address >> 6; no scalar-region base is added.
+  val descriptorLine = UInt(15.W)
+  val strideLines = UInt(10.W)
+  val rows = UInt(10.W)
+  val rowBlocks = UInt(8.W)
+}
+
+class TmaCompletion(p: Parameters) extends Bundle {
+  val robAge = new RobAge(p)
+  val fault = Bool()
+}
+
+// Viewed from Core: submit commands and receive completion notifications.
+class TmaCoreIO(p: Parameters) extends Bundle {
+  val command = Decoupled(new TmaCommand(p))
+  val completion = Flipped(Decoupled(new TmaCompletion(p)))
+}
+
 object CsrOp extends ChiselEnum {
   val CSRRW = Value
   val CSRRS = Value

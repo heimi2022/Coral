@@ -46,6 +46,9 @@ class RetirementBufferIO(p: Parameters) extends Bundle {
     // matrix 
     val matrixInstr = Option.when(p.enableMatrix)(Input(Vec(p.instructionLanes, Bool())))
     val matrixComplete = Option.when(p.enableMatrix)(Input(Vec(2, Valid(new RobAge(p)))))
+    val tmaInstr = Input(Vec(p.instructionLanes, Bool()))
+    val tmaComplete = Input(Valid(new TmaCompletion(p)))
+    val tmaFault = Output(Valid(new FaultInfo(p)))
 }
 
 /**
@@ -72,6 +75,9 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         val isBranch = Bool()
         val isVector = Bool()
         val isMatrix = Bool()
+        val isTma = Bool()
+        // Preserve direction even in mini ROBs, which omit instruction bits.
+        val tmaStore = Bool()
         // Target storage removed in favor of linkOk check for area optimization
         val linkOk = Bool()
         val isEcall = Bool()
@@ -138,7 +144,8 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         vectorAddr: Option[RegfileWriteAddrIO],
         isJump: Bool,
         isBranch: Bool,
-        isMatrix: Bool, 
+        isMatrix: Bool,
+        isTma: Bool,
         linkOk: Bool,
         isFault: Bool): Instruction = {
             val floatValid = floatAddr.map(_.valid).getOrElse(false.B)
@@ -180,6 +187,8 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
             instr.isBranch := isBranch
             instr.isVector := vectorValid || vectorStore
             instr.isMatrix := isMatrix
+            instr.isTma := isTma
+            instr.tmaStore := finst.inst(7)
             instr.linkOk := linkOk
             instr.isEcall := (finst.inst === 0x73.U)
             instr.isMpause := (finst.inst === 0x08000073.U)
@@ -193,10 +202,11 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         vectorAddr: Option[RegfileWriteAddrIO],
         isJump: Bool,
         isBranch: Bool,
-        isMatrix: Bool): Instruction = {
+        isMatrix: Bool,
+        isTma: Bool): Instruction = {
             // A faulting instruction still needs properties like isControlFlow and idx
             // to correctly handle side effects (like JAL return addresses) and debug reporting.
-            val instr = dispatch(finst, scalarAddr, floatAddr, vectorAddr, isJump, isBranch, isMatrix,
+            val instr = dispatch(finst, scalarAddr, floatAddr, vectorAddr, isJump, isBranch, isMatrix, isTma,
                                 linkOk = true.B, isFault = true.B)
             instr.addr := io.fault.bits.mepc
             // mtval only contains instruction bits for illegal instruction faults (mcause == 2).
@@ -231,7 +241,8 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
                     vAddr, 
                     io.jump(i), 
                     io.branch(i),
-                    isMatrixInstr
+                    isMatrixInstr,
+                    io.tmaInstr(i)
                 ),
                 dispatch(
                     io.inst(i).bits, 
@@ -241,6 +252,7 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
                     io.jump(i), 
                     io.branch(i), 
                     isMatrixInstr,
+                    io.tmaInstr(i),
                     linkOk, 
                     isDecodeFault
                 )
@@ -313,6 +325,13 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         }.reduce(_ | _)
     }.getOrElse(0.U(bufferSize.W))
 
+    // The TMA entry remains occupied until this completion is accepted.
+    val tmaCompleteIndex = io.tmaComplete.bits.robAge.index
+    io.tmaFault.valid := io.tmaComplete.valid && io.tmaComplete.bits.fault
+    io.tmaFault.bits.epc := instructionBuffer(tmaCompleteIndex).addr
+    io.tmaFault.bits.write := instructionBuffer(tmaCompleteIndex).tmaStore
+    io.tmaFault.bits.addr := 0.U // TMA completion deliberately carries no fault address.
+
     for (i <- 0 until bufferSize) {
         val bufferEntry = instructionBuffer(i)
         // Check which incoming (scalar,float) write port matches this entry's needed address.
@@ -328,8 +347,10 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
             )
         )).getOrElse(Seq(false.B))
         // Check if this entry is an operation that doesn't require a register write, but is not a store.
-        val nonWritingInstr = (bufferEntry.idx === noWriteRegIdx) && !bufferEntry.isMatrix
+        val nonWritingInstr = (bufferEntry.idx === noWriteRegIdx) &&
+            !bufferEntry.isMatrix && !bufferEntry.isTma
         val matrixDone = matrixDoneEntries(i)
+        val tmaDone = io.tmaComplete.valid && tmaCompleteIndex === i.U && bufferEntry.isTma
         val storeInstr = bufferEntry.idx === storeRegIdx
         // The entry is active if it's validly enqueued.
         val validBufferEntry = slotValid(i)
@@ -392,7 +413,7 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
                 vectorReady || 
                 nonWritingInstr || 
                 (storeInstr && storeDonePhysical(i)) ||
-                matrixDone
+                matrixDone || tmaDone
             )
         val isControlFlow = bufferEntry.isControlFlow
         val isBranch = bufferEntry.isBranch

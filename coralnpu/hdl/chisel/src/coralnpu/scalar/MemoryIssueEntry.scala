@@ -14,23 +14,27 @@ class RvvMemoryMetadata(p: Parameters) extends Bundle {
     val nfields = UInt(3.W)
 }
 
-// Common fields have identical bit positions for LSU and matrix commands.
+object MemoryIssueKind extends ChiselEnum {
+    val LSU, MATRIX, TMA = Value
+}
+
+// Common fields have identical bit positions for LSU, matrix and TMA commands.
 // With ROB=64, RVV VLEN=128 and 21-bit addresses, the packed entry is:
-// [93] isMatrix, [92:86] robAge, [85:65] addr, [64:33] data,
+// [94:93] kind, [92:86] robAge, [85:65] addr, [64:33] data,
 // [32:28] op, [27] store, [26:22] reg, [21:19] elemWidth, [18:0] payload.
 // At RVV VLEN=128, payload[18:0] holds RVV metadata, or payload[15:8]/[7:0]
-// hold matrix rows/cols. The upper three bits are unused for matrix commands.
+// hold matrix rows/cols. TMA uses payload[14:0] for the descriptor line.
 class MemoryIssueEntry(p: Parameters) extends Bundle {
     private val rvvBits = if (p.enableRvv) (new RvvMemoryMetadata(p)).getWidth else 0
     private val matrixBits = if (p.enableMatrix) (new MatrixMemShape).getWidth else 0
-    private val payloadBits = math.max(rvvBits, matrixBits)
+    private val payloadBits = math.max(15, math.max(rvvBits, matrixBits))
 
-    val isMatrix = Bool()
+    val kind = MemoryIssueKind()
     val robAge = new RobAge(p)
     val addr = UInt(MemoryOrderTracker.AddressBits.W)
-    // Scalar store data, RVV stride or a zero-extended 16-bit matrix row stride.
+    // Scalar data, RVV/matrix stride, or TMA shape (rs2[27:0]).
     val data = UInt(32.W)
-    // isMatrix selects the opcode namespace; the original enum encodings are retained.
+    // kind selects the opcode namespace; TMA leaves op zero.
     val op = UInt(math.max(LsuOp.getWidth, MatrixMemOp.getWidth).W)
     val store = Bool()
     // Scalar/RVV rd or matrix register index, zero-extended for matrix commands.
@@ -38,12 +42,16 @@ class MemoryIssueEntry(p: Parameters) extends Bundle {
     // LSU retains its RVV width encoding; matrix uses its original log2(bytes).
     val elemWidth = UInt(3.W)
     val payload = UInt(payloadBits.W)
+
+    def isMatrix: Bool = kind === MemoryIssueKind.MATRIX
+    def isTma: Bool = kind === MemoryIssueKind.TMA
+    def isLsu: Bool = kind === MemoryIssueKind.LSU
 }
 
 object MemoryIssueEntry {
     def fromLsu(uop: LsuUOp, p: Parameters): MemoryIssueEntry = {
         val entry = Wire(new MemoryIssueEntry(p))
-        entry.isMatrix := false.B
+        entry.kind := MemoryIssueKind.LSU
         entry.robAge := uop.robAge
         entry.addr := uop.addr(MemoryOrderTracker.AddressBits - 1, 0)
         entry.data := uop.data
@@ -92,7 +100,7 @@ object MemoryIssueEntry {
     def fromMatrix(cmd: MatrixMemCmd, base: UInt, stride: UInt,
                    p: Parameters): MemoryIssueEntry = {
         val entry = Wire(new MemoryIssueEntry(p))
-        entry.isMatrix := true.B
+        entry.kind := MemoryIssueKind.MATRIX
         entry.robAge := cmd.robAge
         entry.addr := base(MemoryOrderTracker.AddressBits - 1, 0)
         // Normalize WHOLE here so execution and range checking use the same stride.
@@ -119,5 +127,33 @@ object MemoryIssueEntry {
         request.base := entry.addr
         request.stride := entry.data(15, 0)
         request
+    }
+
+    def fromTma(cmd: TmaDispatchCommand, rs1: UInt, rs2: UInt,
+                p: Parameters): MemoryIssueEntry = {
+        val entry = Wire(new MemoryIssueEntry(p))
+        entry.kind := MemoryIssueKind.TMA
+        entry.robAge := cmd.robAge
+        entry.addr := Cat(rs1(14, 0), 0.U(6.W))
+        entry.data := rs2(27, 0)
+        entry.payload := rs1(29, 15)
+        // DDR -> DTCM writes local memory, despite being named a TMA load.
+        entry.store := cmd.ddrToDtcm
+        entry.op := 0.U
+        entry.reg := 0.U
+        entry.elemWidth := 0.U
+        entry
+    }
+
+    def toTma(entry: MemoryIssueEntry, p: Parameters): TmaCommand = {
+        val command = Wire(new TmaCommand(p))
+        command.robAge := entry.robAge
+        command.ddrToDtcm := entry.store
+        command.dtcmAddress := entry.addr
+        command.descriptorLine := entry.payload(14, 0)
+        command.strideLines := entry.data(9, 0)
+        command.rows := entry.data(19, 10)
+        command.rowBlocks := entry.data(27, 20)
+        command
     }
 }

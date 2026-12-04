@@ -24,6 +24,8 @@ object ScalarMemoryOrderRange {
         request.addressKnown := true.B
         request.rangeStart := scalarStart
         request.rangeEnd := scalarEnd
+        request.secondaryValid := false.B
+        request.secondaryLine := 0.U
         request
     }
 }
@@ -52,11 +54,11 @@ object VectorMemoryOrderRange {
         val maskBytes = (vl +& 7.U) >> 3                // 6
         val unitSpanBytes = (vl << elemShift) * fields  // 15
         
-        val stride = uop.data(11, 0)
+        val stride = uop.data(12, 0)
         val fieldSpanBytes = fields << elemShift
         // 跨步终点扩大到下一组起点，省去乘法前的 vl-1 和乘法后的字段跨度加法。
-        // 仅当非负 stride 可用 12 位表示且不小于字段组大小时，该包络才可信。
-        val stridedRangeKnown = !uop.data(31, 12).orR && stride >= fieldSpanBytes
+        // 仅当非负 stride 可用 13 位表示且不小于字段组大小时，该包络才可信。
+        val stridedRangeKnown = !uop.data(31, 13).orR && stride >= fieldSpanBytes
         val stridedSpanBytes = vl * stride
         val contiguousSpanBytes = Mux(uop.maskOperation.getOrElse(false.B), maskBytes,
             unitSpanBytes)
@@ -80,6 +82,8 @@ object VectorMemoryOrderRange {
         // Tracker 使用当前本地内存映射的地址位宽，范围端点均为包含式。
         request.rangeStart := vectorStart
         request.rangeEnd := Mux(hasSemanticAccess, vectorEnd, vectorStart)
+        request.secondaryValid := false.B
+        request.secondaryLine := 0.U
         request
     }
 }
@@ -105,6 +109,37 @@ object MatrixMemoryOrderRange {
         request.addressKnown := true.B
         request.rangeStart := entry.addr
         request.rangeEnd := rangeEnd
+        request.secondaryValid := false.B
+        request.secondaryLine := 0.U
+        request
+    }
+}
+
+// TMA touches a strided matrix-data envelope and one descriptor cache line.
+object TmaMemoryOrderRange {
+    def apply(entry: MemoryIssueEntry, p: Parameters): MemoryOrderRequest = {
+        val request = Wire(new MemoryOrderRequest(p))
+        val addressBits = MemoryOrderTracker.AddressBits
+
+        val strideLines = entry.data(9, 0)
+        val rows = entry.data(19, 10)
+        val spanLines = rows * strideLines
+        val spanBytes = Cat(spanLines, 0.U(6.W))
+        // Keep high bits through the addition before storing the 21-bit Tracker endpoint.
+        val dataEndWide = entry.addr +& spanBytes
+        val dataEnd = dataEndWide(addressBits - 1, 0)
+
+        val descriptorLine = entry.payload(14, 0)
+
+        request.robAge := entry.robAge
+        request.isStore := entry.store
+        request.hasAccess := true.B
+        request.addressKnown := true.B
+        request.rangeStart := entry.addr
+        request.rangeEnd := dataEnd
+        request.secondaryValid := true.B
+        request.secondaryLine := descriptorLine
+
         request
     }
 }
@@ -182,9 +217,11 @@ class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
         scalarRequest
     }
     private val candidateRequest = if (p.enableMatrix) {
-        Mux(candidate.isMatrix, MatrixMemoryOrderRange(candidate, p), lsuRequest)
+        val nonTmaRequest = Mux(candidate.isMatrix,
+            MatrixMemoryOrderRange(candidate, p), lsuRequest)
+        Mux(candidate.isTma, TmaMemoryOrderRange(candidate, p), nonTmaRequest)
     } else {
-        lsuRequest
+        Mux(candidate.isTma, TmaMemoryOrderRange(candidate, p), lsuRequest)
     }
 
     io.candidate.valid := candidateValid && !io.recheckEvent

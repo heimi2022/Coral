@@ -55,6 +55,7 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
 
         // Independent 64-byte matrix DTCM read and write paths.
         val matrixDtcm = Option.when(p.enableMatrix)(new MatrixDtcmIO)
+        val tma = new TmaCoreIO(p)
 
         val iflush = new IFlushIO(p)
         val dflush = new DFlushIO(p)
@@ -63,6 +64,7 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
   })
 
     val score = SCore(p)
+    io.tma <> score.io.tma
     val rvvCore = Option.when(p.enableRvv)(RvvCore(p))
     if (p.enableRvv) {
         rvvCore.get.io <> score.io.rvvcore.get

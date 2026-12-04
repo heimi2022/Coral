@@ -1,7 +1,22 @@
 package coralnpu
 
 import chisel3._
+import chisel3.util._
 import chisel3.util.HasBlackBoxResource
+
+class DtcmTmaRequest extends Bundle {
+  val write = Bool()
+  // Local 64-byte row index across both matrix and scalar DTCM regions.
+  val addr = UInt(15.W)
+  val data = UInt(512.W)
+  val mask = UInt(64.W)
+}
+
+class DtcmTmaIO extends Bundle {
+  val request = Flipped(Decoupled(new DtcmTmaRequest))
+  // Read data returns one cycle after an accepted read; writes have no response.
+  val response = Valid(UInt(512.W))
+}
 
 // Ports are named and sized to match DTCM_1MB.sv.
 class Dtcm1MBBlackBox extends BlackBox with HasBlackBoxResource {
@@ -28,6 +43,14 @@ class Dtcm1MBBlackBox extends BlackBox with HasBlackBoxResource {
     val wdata2 = Input(UInt(512.W))
     val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
+    val valid3 = Input(Bool())
+    val write3 = Input(Bool())
+    val addr3 = Input(UInt(15.W))
+    val wdata3 = Input(UInt(512.W))
+    val wmask3 = Input(UInt(64.W))
+    val ready3 = Output(Bool())
+    val rvalid3 = Output(Bool())
+    val rdata3 = Output(UInt(512.W))
   })
 
   // Keep the compiler macro and both assembly levels with the emitted RTL.
@@ -67,6 +90,8 @@ class Dtcm1MB extends Module {
     val wdata2 = Input(UInt(512.W))
     val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
+    // One 64-byte read/write port for TMA, including the scalar-only region.
+    val tma = new DtcmTmaIO
   })
 
   private val sram = Module(new Dtcm1MBBlackBox)
@@ -90,4 +115,12 @@ class Dtcm1MB extends Module {
   sram.io.wdata2 := io.wdata2
   sram.io.wmask2 := io.wmask2
   io.ready2 := sram.io.ready2
+  sram.io.valid3 := io.tma.request.valid
+  sram.io.write3 := io.tma.request.bits.write
+  sram.io.addr3 := io.tma.request.bits.addr
+  sram.io.wdata3 := io.tma.request.bits.data
+  sram.io.wmask3 := io.tma.request.bits.mask
+  io.tma.request.ready := sram.io.ready3
+  io.tma.response.valid := sram.io.rvalid3
+  io.tma.response.bits := sram.io.rdata3
 }

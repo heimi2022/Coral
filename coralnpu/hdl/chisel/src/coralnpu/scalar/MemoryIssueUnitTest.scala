@@ -36,8 +36,16 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       val computeAllocated = Flipped(Valid(new MatrixScoreboardIssue(p)))
       val computeIssued = Flipped(Valid(new RobAge(p)))
       val pending = Output(Bool())
+      val tmaReq = Flipped(Decoupled(new TmaDispatchCommand(p)))
+      val tmaIssue = Decoupled(new TmaCommand(p))
+      val tmaDone = Flipped(Valid(new RobAge(p)))
+      val tmaActive = Output(Bool())
     })
     val unit = Module(new MemoryIssueUnit(p))
+    unit.io.tmaReq <> io.tmaReq
+    io.tmaIssue <> unit.io.tmaIssue
+    unit.io.tmaComplete := io.tmaDone
+    io.tmaActive := unit.io.tmaActive
     val scoreboard = Module(new MatrixScoreboard(p, 8, 1, issuePorts = 2))
     unit.io.req <> io.scalar
     unit.io.matrixReq.get <> io.matrix
@@ -152,6 +160,12 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       dut.io.data(i).poke(0.U)
     }
     dut.io.matrix.valid.poke(false.B)
+    dut.io.tmaReq.valid.poke(false.B)
+    pokeAge(dut.io.tmaReq.bits.robAge, 0)
+    dut.io.tmaReq.bits.ddrToDtcm.poke(true.B)
+    dut.io.tmaIssue.ready.poke(false.B)
+    dut.io.tmaDone.valid.poke(false.B)
+    pokeAge(dut.io.tmaDone.bits, 0)
     pokeAge(dut.io.matrix.bits.robAge, 0)
     dut.io.matrix.bits.op.poke(MatrixMemOp.ST_C)
     dut.io.matrix.bits.reg.poke(4.U)
@@ -317,6 +331,53 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
+  "Retain simultaneous LSU, matrix and TMA completions and wake every reservation" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      d.scalar(0, 0x1000, store = true)
+      d.matrix(1, 0x2000)
+      dut.io.tmaIssue.ready.poke(true.B)
+      dut.io.addresses(0).poke(((BigInt(0x110000 >> 6) << 15) | (0x30000 >> 6)).U)
+      dut.io.data(0).poke((1 | (1 << 10) | (1 << 20)).U)
+      pokeAge(dut.io.tmaReq.bits.robAge, 2)
+      dut.io.tmaReq.valid.poke(true.B)
+      dut.io.tmaReq.ready.expect(true.B)
+      d.tick()
+      dut.io.tmaReq.valid.poke(false.B)
+      var issued = false
+      for (_ <- 0 until 8) {
+        if (dut.io.tmaIssue.valid.peek().litToBoolean) {
+          assert(!issued)
+          dut.io.tmaIssue.bits.robAge.index.expect(2.U)
+          issued = true
+        }
+        d.tick()
+      }
+      assert(issued)
+      dut.io.tmaActive.expect(true.B)
+      d.scalar(3, 0x1000)
+      d.scalar(4, 0x2000)
+      d.scalar(5, 0x30000)
+      d.tick(6)
+      assert(d.scalarIssued.toSeq == Seq(0))
+      assert(d.matrixIssued.toSeq == Seq(1))
+      dut.io.lsuDone.valid.poke(true.B)
+      pokeAge(dut.io.lsuDone.bits, 0)
+      dut.io.matrixDone.valid.poke(true.B)
+      pokeAge(dut.io.matrixDone.bits, 1)
+      dut.io.matrixDoneIsMemory.poke(true.B)
+      dut.io.tmaDone.valid.poke(true.B)
+      pokeAge(dut.io.tmaDone.bits, 2)
+      d.tick()
+      dut.io.lsuDone.valid.poke(false.B)
+      dut.io.matrixDone.valid.poke(false.B)
+      dut.io.tmaDone.valid.poke(false.B)
+      dut.io.tmaActive.expect(false.B)
+      d.tick(10)
+      assert(d.scalarIssued.toSeq == Seq(0, 3, 4, 5))
+    }
+  }
+
   "Release both LSU and DMA records on simultaneous completion" in {
     val p = parameters()
     simulate(new MemoryOrderTracker(p, depth = 2, completionPorts = 2)) { dut =>
@@ -331,6 +392,8 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       req.isStore.poke(true.B)
       req.hasAccess.poke(true.B)
       req.addressKnown.poke(true.B)
+      req.secondaryValid.poke(false.B)
+      req.secondaryLine.poke(0.U)
       for (id <- 0 until 2) {
         pokeAge(req.robAge, id)
         req.rangeStart.poke((0x1000 + id * 0x1000).U)
@@ -354,6 +417,102 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
         dut.io.issue.expect(true.B)
         dut.clock.step()
       }
+    }
+  }
+
+  "Check primary and descriptor ranges in both cross directions" in {
+    val p = parameters()
+    simulate(new MemoryOrderTracker(p, depth = 5, completionPorts = 1)) { dut =>
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(false.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+
+      def setRequest(age: Int, primaryStart: Int, primaryEnd: Int, store: Boolean,
+                     descriptorLine: Option[Int]): Unit = {
+        pokeAge(req.robAge, age)
+        req.isStore.poke(store.B)
+        req.hasAccess.poke(true.B)
+        req.addressKnown.poke(true.B)
+        req.rangeStart.poke(primaryStart.U)
+        req.rangeEnd.poke(primaryEnd.U)
+        req.secondaryValid.poke(descriptorLine.isDefined.B)
+        req.secondaryLine.poke(descriptorLine.getOrElse(0).U)
+      }
+
+      // An older scalar store to descriptor memory blocks a younger TMA read.
+      setRequest(0, 0x110040, 0x11007f, store = true, None)
+      candidate.valid.poke(true.B)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+
+      setRequest(1, 0x10080, 0x20080, store = true,
+        Some(0x110040 >> 6))
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issue.expect(false.B)
+      dut.io.reserved.expect(true.B)
+      dut.clock.step()
+
+      // Completion releases the older store; the reserved TMA can then promote.
+      candidate.bits.tracked.poke(true.B)
+      dut.io.complete(0).valid.poke(true.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+      dut.io.complete(0).valid.poke(false.B)
+
+      // Now the older TMA only reads its descriptor; a younger store to that line
+      // must wait until the TMA completes.
+      setRequest(2, 0x30000, 0x31000, store = false,
+        Some(0x110040 >> 6))
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+
+      setRequest(3, 0x110050, 0x110053, store = true, None)
+      dut.io.issue.expect(false.B)
+      dut.io.reserved.expect(true.B)
+    }
+  }
+
+  "Allocate both TMA range slots atomically when two are available" in {
+    val p = parameters()
+    simulate(new MemoryOrderTracker(p, depth = 2, completionPorts = 1)) { dut =>
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(false.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+
+      pokeAge(req.robAge, 0)
+      req.isStore.poke(false.B)
+      req.hasAccess.poke(true.B)
+      req.addressKnown.poke(true.B)
+      req.rangeStart.poke(0x1000.U)
+      req.rangeEnd.poke(0x100f.U)
+      req.secondaryValid.poke(false.B)
+      req.secondaryLine.poke(0.U)
+      candidate.valid.poke(true.B)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+
+      // One slot remains: a TMA must neither issue nor partially reserve it.
+      pokeAge(req.robAge, 1)
+      req.rangeStart.poke(0x2000.U)
+      req.rangeEnd.poke(0x20ff.U)
+      req.secondaryValid.poke(true.B)
+      req.secondaryLine.poke((0x3000 >> 6).U)
+      dut.io.issue.expect(false.B)
+      dut.io.reserved.expect(false.B)
+
+      // The remaining slot is still free because the TMA allocation was atomic.
+      req.secondaryValid.poke(false.B)
+      dut.io.issue.expect(true.B)
     }
   }
 }

@@ -71,6 +71,7 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
     })
 
     val dispatch = Module(new DispatchV2(p))
+    dispatch.io.tma.ready := false.B
 
     dispatch.io.halted := false.B
     dispatch.io.mactive := io.matrixActive.getOrElse(false.B)
