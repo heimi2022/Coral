@@ -23,7 +23,6 @@ module dtcm_1mb_tb;
     logic write3 = 1'b0;
     logic [14:0] addr3 = '0;
     logic [511:0] wdata3 = '0;
-    logic [63:0] wmask3 = '0;
     wire ready3, rvalid3;
     wire [511:0] rdata3;
     logic [511:0] expected [0:17407];
@@ -54,7 +53,7 @@ module dtcm_1mb_tb;
         addr0 = row;
         write0 = 1'b0;
         bank_enable0 = 4'hf;
-        accepted = ready0;
+        #1 accepted = ready0;
         @(posedge clock);
         #1;
         if (!accepted || !rvalid0) $fatal(1, "port 0 read response missing at row %0d", row);
@@ -84,7 +83,6 @@ module dtcm_1mb_tb;
         write3 = 1'b1;
         addr3 = row;
         wdata3 = data;
-        wmask3 = '1;
         do begin
             #1 accepted = ready3;
             @(posedge clock);
@@ -113,6 +111,42 @@ module dtcm_1mb_tb;
         valid3 = 1'b0;
     endtask
 
+    // TMA 固定整行写入后，其它端口仍必须保留逐字节写掩码语义。
+    task automatic masked_write(input integer row, input logic matrix_port);
+        logic accepted;
+        logic [511:0] data;
+        logic [63:0] mask;
+        data = ~expected[row];
+        mask = 64'h8001_8421_4218_1001;
+        @(negedge clock);
+        if (matrix_port) begin
+            bank_enable0 = 4'b0000;
+            valid2 = 1'b1;
+            addr2 = 14'(row);
+            wdata2 = data;
+            wmask2 = mask;
+        end else begin
+            bank_enable0 = 4'hf;
+            write0 = 1'b1;
+            addr0 = 15'(row);
+            wdata0 = data;
+            wmask0 = mask;
+        end
+        do begin
+            #1 accepted = matrix_port ? ready2 : ready0;
+            @(posedge clock);
+        end while (!accepted);
+        for (integer byte_idx = 0; byte_idx < 64; byte_idx++) begin
+            if (mask[byte_idx]) expected[row][byte_idx*8 +: 8] = data[byte_idx*8 +: 8];
+        end
+        @(negedge clock);
+        valid2 = 1'b0;
+        bank_enable0 = 4'b0000;
+        write0 = 1'b0;
+        port0_read(row);
+        tma_read(row);
+    endtask
+
     initial begin
         integer rows [0:5];
         rows[0] = 0;
@@ -136,6 +170,21 @@ module dtcm_1mb_tb;
         tma_write(15'd16421, pattern(16421));
         tma_read(15'd16421);
         port0_read(16421);
+
+        // 覆盖四个矩阵单元和标量区边界，确认无 mask 的 TMA 写入更新全部 64B。
+        for (integer i = 0; i < 6; i++) begin
+            tma_write(rows[i], ~expected[rows[i]]);
+            tma_read(rows[i]);
+            port0_read(rows[i]);
+        end
+        port0_write(8192);
+        port0_read(8192);
+        tma_write(8192, ~expected[8192]);
+        tma_read(8192);
+        port0_read(8192);
+        masked_write(4096, 1'b0);
+        masked_write(16421, 1'b0);
+        masked_write(8192, 1'b1);
 
         // Port 0 and TMA serialize when both target the scalar SRAM.
         begin
@@ -192,7 +241,7 @@ module dtcm_1mb_tb;
         @(posedge clock);
         if (!ready0 || !ready1 || !ready2)
             $fatal(1, "independent scalar/matrix traffic did not proceed");
-        $display("PASS DTCM_1MB TMA matrix/scalar access and port arbitration");
+        $display("PASS DTCM_1MB TMA full-row writes, LSU/matrix byte masks and port arbitration");
         $finish;
     end
 

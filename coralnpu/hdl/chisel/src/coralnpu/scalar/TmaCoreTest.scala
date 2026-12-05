@@ -103,7 +103,7 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
             index = dut.io.tma.command.bits.robAge.index.peek().litValue
             position = dut.io.tma.command.bits.robAge.position.peek().litToBoolean
             dut.io.tma.command.bits.ddrToDtcm.expect((!store).B)
-            dut.io.tma.command.bits.dtcmAddress.expect(0x10080.U)
+            dut.io.tma.command.bits.dtcmLine.expect((0x10080 >> 6).U)
             dut.io.tma.command.bits.descriptorLine.expect((0x110040 >> 6).U)
             dut.io.tma.command.bits.rows.expect(128.U)
             dut.io.tma.command.bits.strideLines.expect(8.U)

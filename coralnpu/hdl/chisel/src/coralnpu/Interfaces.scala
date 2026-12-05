@@ -253,8 +253,8 @@ class TmaDispatchCommand(p: Parameters) extends Bundle {
 class TmaCommand(p: Parameters) extends Bundle {
   val robAge = new RobAge(p)
   val ddrToDtcm = Bool()
-  // Absolute, 64B-aligned byte address in the local 21-bit address space.
-  val dtcmAddress = UInt(21.W)
+  // Absolute byte address >> 6; restore the aligned address by appending six zeros.
+  val dtcmLine = UInt(15.W)
   // Absolute byte address >> 6; no scalar-region base is added.
   val descriptorLine = UInt(15.W)
   val strideLines = UInt(10.W)

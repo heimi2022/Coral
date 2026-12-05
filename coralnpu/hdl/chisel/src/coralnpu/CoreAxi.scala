@@ -229,7 +229,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         dtcm.io.tma.request.bits.write := false.B
         dtcm.io.tma.request.bits.addr := 0.U
         dtcm.io.tma.request.bits.data := 0.U
-        dtcm.io.tma.request.bits.mask := 0.U
         val dtcmArbiter = Module(new FabricArbiter(p, tcmPortCount))
         dtcmArbiter.io.port <> dtcmWrapper.io.fabric
         dtcmArbiter.io.source(0).readDataAddr := MakeValid(

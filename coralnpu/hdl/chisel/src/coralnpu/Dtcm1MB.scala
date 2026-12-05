@@ -9,7 +9,6 @@ class DtcmTmaRequest extends Bundle {
   // Local 64-byte row index across both matrix and scalar DTCM regions.
   val addr = UInt(15.W)
   val data = UInt(512.W)
-  val mask = UInt(64.W)
 }
 
 class DtcmTmaIO extends Bundle {
@@ -47,7 +46,6 @@ class Dtcm1MBBlackBox extends BlackBox with HasBlackBoxResource {
     val write3 = Input(Bool())
     val addr3 = Input(UInt(15.W))
     val wdata3 = Input(UInt(512.W))
-    val wmask3 = Input(UInt(64.W))
     val ready3 = Output(Bool())
     val rvalid3 = Output(Bool())
     val rdata3 = Output(UInt(512.W))
@@ -90,7 +88,7 @@ class Dtcm1MB extends Module {
     val wdata2 = Input(UInt(512.W))
     val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
-    // One 64-byte read/write port for TMA, including the scalar-only region.
+    // One full-row 64-byte read/write port for TMA, including the scalar-only region.
     val tma = new DtcmTmaIO
   })
 
@@ -119,7 +117,6 @@ class Dtcm1MB extends Module {
   sram.io.write3 := io.tma.request.bits.write
   sram.io.addr3 := io.tma.request.bits.addr
   sram.io.wdata3 := io.tma.request.bits.data
-  sram.io.wmask3 := io.tma.request.bits.mask
   io.tma.request.ready := sram.io.ready3
   io.tma.response.valid := sram.io.rvalid3
   io.tma.response.bits := sram.io.rdata3

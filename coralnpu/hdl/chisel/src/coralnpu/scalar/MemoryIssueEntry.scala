@@ -149,7 +149,7 @@ object MemoryIssueEntry {
         val command = Wire(new TmaCommand(p))
         command.robAge := entry.robAge
         command.ddrToDtcm := entry.store
-        command.dtcmAddress := entry.addr
+        command.dtcmLine := entry.addr(20, 6)
         command.descriptorLine := entry.payload(14, 0)
         command.strideLines := entry.data(9, 0)
         command.rows := entry.data(19, 10)

@@ -7,40 +7,21 @@
 int main(int argc, char **argv) {
   static_assert(alignof(coral_tma_descriptor_t) == 64, "descriptor alignment");
   coral_tma_descriptor_t descriptors[4] = {};
-  descriptors[0].src_base = 0x81234000;
-  descriptors[0].dst_base = 0x00050000;
-  descriptors[0].strides = (256U << CORAL_TMA_DST_STRIDE_SHIFT) | 1024U;
-  descriptors[0].shape_control =
-      (CORAL_TMA_DDR_TO_DTCM << CORAL_TMA_DIRECTION_SHIFT) |
-      (128U << CORAL_TMA_ROWS_SHIFT) | (256U / 64U);
-  descriptors[1].src_base = descriptors[0].dst_base;
-  descriptors[1].dst_base = descriptors[0].src_base;
-  descriptors[1].strides = (1024U << CORAL_TMA_DST_STRIDE_SHIFT) | 256U;
-  descriptors[1].shape_control =
-      (CORAL_TMA_DTCM_TO_DDR << CORAL_TMA_DIRECTION_SHIFT) |
-      (128U << CORAL_TMA_ROWS_SHIFT) | (256U / 64U);
-
-  // Encoding limits only; these shapes do not describe executable DTCM ranges.
-  descriptors[2].src_base = descriptors[0].src_base;
-  descriptors[2].dst_base = descriptors[0].dst_base;
-  descriptors[2].strides = (65472U << CORAL_TMA_DST_STRIDE_SHIFT) | 64U;
-  descriptors[2].shape_control =
-      (CORAL_TMA_ROWS_MASK << CORAL_TMA_ROWS_SHIFT) | CORAL_TMA_ROW_BLOCKS_MASK;
-  descriptors[3].src_base = descriptors[1].src_base;
-  descriptors[3].dst_base = descriptors[1].dst_base;
-  descriptors[3].strides = (64U << CORAL_TMA_DST_STRIDE_SHIFT) | 65472U;
-  descriptors[3].shape_control =
-      descriptors[2].shape_control | CORAL_TMA_CONTROL_DIRECTION_MASK;
+  descriptors[0].ddr_base_line = 0x81234000U >> 6;
+  descriptors[0].ddr_stride_lines = 1024U >> 6;
+  descriptors[1].ddr_base_line = 0x45678040U >> 6;
+  descriptors[1].ddr_stride_lines = 0x00010040U >> 6;
+  // Encoding limits only; software must still keep transfers within memory.
+  descriptors[2].ddr_base_line = 0xffffffc0U >> 6;
+  descriptors[2].ddr_stride_lines = 0xffffffc0U >> 6;
+  descriptors[3].ddr_base_line = 0;
+  descriptors[3].ddr_stride_lines = 64U >> 6;
 
   const unsigned char expected[4][64] = {
-      {0x00, 0x40, 0x23, 0x81, 0x00, 0x00, 0x05, 0x00,
-       0x00, 0x04, 0x00, 0x01, 0x04, 0x00, 0x40, 0x00},
-      {0x00, 0x00, 0x05, 0x00, 0x00, 0x40, 0x23, 0x81,
-       0x00, 0x01, 0x00, 0x04, 0x04, 0x00, 0x40, 0x80},
-      {0x00, 0x40, 0x23, 0x81, 0x00, 0x00, 0x05, 0x00,
-       0x40, 0x00, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x7f},
-      {0x00, 0x00, 0x05, 0x00, 0x00, 0x40, 0x23, 0x81,
-       0xc0, 0xff, 0x40, 0x00, 0xff, 0xff, 0xff, 0xff},
+      {0x00, 0x8d, 0x04, 0x02, 0x10, 0x00, 0x00, 0x00},
+      {0x01, 0x9e, 0x15, 0x01, 0x01, 0x04, 0x00, 0x00},
+      {0xff, 0xff, 0xff, 0x03, 0xff, 0xff, 0xff, 0x03},
+      {0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00},
   };
   assert(std::memcmp(descriptors, expected, sizeof(expected)) == 0);
   assert(reinterpret_cast<uintptr_t>(&descriptors[0]) % 64 == 0);

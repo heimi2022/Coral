@@ -11,7 +11,6 @@ module TMAStore #(
     parameter int AXI_ID_W                = 1,
     parameter int REG_IDX_W               = 2,
     parameter int ROW_IDX_W               = 6,
-    parameter int CMD_QUEUE_DEPTH         = 4,
     parameter int WRITE_OUTSTANDING_DEPTH = 4
 ) (
     input  logic                         clk,
@@ -74,29 +73,15 @@ module TMAStore #(
     localparam int READ_COUNT_W      = $clog2(READ_CAPACITY + 1);
     localparam int OUT_COUNT_W       = $clog2(WRITE_OUTSTANDING_DEPTH + 1);
 
-    localparam int CMD_DATA_W = REG_IDX_W + 2 + AXI_ADDR_W + 32 + 8 + ROW_BYTES_W + 8;
 
     // 一个 entry 对应一个不跨 4KB 的 AXI burst。
     localparam int AW_CTX_DATA_W = AXI_ADDR_W + 8 + REG_IDX_W + 2 + ROW_IDX_W + 8 + ROW_BYTES_W + 1;
     localparam int RESP_DATA_W = AXI_ADDR_W + 1;
     localparam int W_CTX_DATA_W = AXI_ADDR_W + 8 + 8 + ROW_BYTES_W + 1;
 
-    logic [CMD_DATA_W-1:0]      cmd_fifo_data_in;
-    logic [CMD_DATA_W-1:0]      cmd_fifo_data_out;
-    logic                       cmd_fifo_full;
-    logic                       cmd_fifo_empty;
-    logic                       cmd_fifo_push;
-    logic                       cmd_fifo_pop;
-    logic [ROB_AGE_W-1:0]                age_fifo_data_out;
-    logic                       age_fifo_full;
-    logic                       age_fifo_empty;
-    logic [REG_IDX_W-1:0]       cmd_fifo_reg;
-    logic [1:0]                 cmd_fifo_source_sel;
-    logic [AXI_ADDR_W-1:0]      cmd_fifo_base;
-    logic [31:0]                cmd_fifo_stride;
-    logic [7:0]                 cmd_fifo_rows;
-    logic [ROW_BYTES_W-1:0]     cmd_fifo_row_bytes;
-    logic [7:0]                 cmd_fifo_len;
+    logic                       cmd_start;
+    logic                       command_active_q;
+    logic [ROB_AGE_W-1:0]        age_q;
     logic [ROW_BYTES_W-1:0]     cmd_row_bytes_calc;
     logic [7:0]                 cmd_len_calc;
 
@@ -194,28 +179,20 @@ module TMAStore #(
     assign cmd_row_bytes_calc = {2'b0, cmd_cols_i} << cmd_elem_bytes_i;
     assign cmd_len_calc = (cmd_row_bytes_calc - 1'b1) >> BYTE_LG2;
 
-    assign cmd_fifo_data_in = { cmd_reg_i,cmd_source_sel_i,cmd_base_i,cmd_stride_i,
-                                cmd_rows_i,cmd_row_bytes_calc,cmd_len_calc};
-    assign cmd_ready_o   = !cmd_fifo_full && !age_fifo_full;
-    assign cmd_fifo_push = cmd_valid_i && cmd_ready_o;
-    assign cmd_fifo_pop  = !gen_active_q && !cmd_fifo_empty;
-
-    fifo #(
-        .DATA_WIDTH (CMD_DATA_W),
-        .DEPTH      (CMD_QUEUE_DEPTH)
-    ) u_store_cmd_fifo (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .wr_en_i    (cmd_fifo_push),
-        .wr_data_i  (cmd_fifo_data_in),
-        .full_o     (cmd_fifo_full),
-        .rd_en_i    (cmd_fifo_pop),
-        .rd_data_o  (cmd_fifo_data_out),
-        .empty_o    (cmd_fifo_empty)
-    );
-
-    assign { cmd_fifo_reg, cmd_fifo_source_sel, cmd_fifo_base,
-        cmd_fifo_stride, cmd_fifo_rows, cmd_fifo_row_bytes, cmd_fifo_len } = cmd_fifo_data_out;
+    // 顶层统一排队；直到最后一个 B 响应返回，本模块都占用当前命令。
+    assign cmd_ready_o = !busy_o;
+    assign cmd_start = cmd_valid_i && cmd_ready_o;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            command_active_q <= 1'b0;
+            age_q <= '0;
+        end else if (cmd_start) begin
+            command_active_q <= 1'b1;
+            age_q <= cmd_rob_age_i;
+        end else if (done_valid_o) begin
+            command_active_q <= 1'b0;
+        end
+    end
 
     // 命令参数寄存器。
     always @(posedge clk or negedge rst_n) begin
@@ -226,13 +203,13 @@ module TMAStore #(
             gen_row_len_q    <= '0;
             gen_row_bytes_q  <= '0;
             gen_rows_q       <= '0;
-        end else if (cmd_fifo_pop) begin
-            gen_reg_q        <= cmd_fifo_reg;
-            gen_source_sel_q <= cmd_fifo_source_sel;
-            gen_stride_q     <= cmd_fifo_stride;
-            gen_row_len_q    <= cmd_fifo_len;
-            gen_row_bytes_q  <= cmd_fifo_row_bytes;
-            gen_rows_q       <= cmd_fifo_rows;
+        end else if (cmd_start) begin
+            gen_reg_q        <= cmd_reg_i;
+            gen_source_sel_q <= cmd_source_sel_i;
+            gen_stride_q     <= cmd_stride_i;
+            gen_row_len_q    <= cmd_len_calc;
+            gen_row_bytes_q  <= cmd_row_bytes_calc;
+            gen_rows_q       <= cmd_rows_i;
         end
     end
 
@@ -240,7 +217,7 @@ module TMAStore #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             gen_active_q <= 1'b0;
-        end else if (cmd_fifo_pop) begin
+        end else if (cmd_start) begin
             gen_active_q <= 1'b1;
         end else if (aw_handshake && gen_command_last) begin
             gen_active_q <= 1'b0;
@@ -286,8 +263,8 @@ module TMAStore #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             gen_addr_q <= '0;
-        end else if (cmd_fifo_pop) begin
-            gen_addr_q <= cmd_fifo_base;
+        end else if (cmd_start) begin
+            gen_addr_q <= cmd_base_i;
         end else if (aw_handshake && gen_segment_last && (gen_row_p1 != gen_rows_q)) begin
             gen_addr_q <= gen_addr_q + gen_stride_q;
         end
@@ -535,27 +512,13 @@ module TMAStore #(
         end
     end
 
-    // 相同 AXI ID 保证 B 按序返回；只有命令最后一个 B 握手才释放 ROB 年龄。
-    fifo #(
-        .DATA_WIDTH (ROB_AGE_W),
-        .DEPTH      (CMD_QUEUE_DEPTH)
-    ) u_store_rob_age_fifo (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .wr_en_i    (cmd_fifo_push),
-        .wr_data_i  (cmd_rob_age_i),
-        .full_o     (age_fifo_full),
-        .rd_en_i    (done_valid_o),
-        .rd_data_o  (age_fifo_data_out),
-        .empty_o    (age_fifo_empty)
-    );
-    
+    // 同一命令的最后一个 B 握手后，才报告整条命令完成。
     assign done_valid_o = resp_fifo_pop && resp_fifo_command_last;
     assign done_fault_o = done_valid_o && (done_fault_q || m_axi_bresp_i[1]);
-    assign done_rob_age_o    = age_fifo_data_out;
+    assign done_rob_age_o    = age_q;
     assign done_fault_addr_o = done_fault_q ? done_fault_addr_q : resp_fifo_addr;
 
-    assign busy_o = gen_active_q || !cmd_fifo_empty || !age_fifo_empty ||
+    assign busy_o = command_active_q || gen_active_q ||
                     !aw_ctx_empty || read_active_q || !w_ctx_empty ||
                     w_active_q || (read_reserved_q != 0) || !data_fifo_empty ||
                     !resp_fifo_empty;

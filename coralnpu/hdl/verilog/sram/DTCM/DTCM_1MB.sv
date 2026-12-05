@@ -32,11 +32,11 @@ module DTCM_1MB #(
     input  wire [511:0] wdata2,
     input  wire [63:0]  wmask2,
     output wire         ready2,
+    // TMA 共用读写口，写握手固定覆盖完整 64B，不提供字节掩码。
     input  wire         valid3,
     input  wire         write3,
     input  wire [14:0]  addr3,
     input  wire [511:0] wdata3,
-    input  wire [63:0]  wmask3,
     output wire         ready3,
     output logic        rvalid3,
     output wire [511:0] rdata3
@@ -124,7 +124,7 @@ module DTCM_1MB #(
                 .wdata(grant0[unit_idx] ? wdata0 :
                        grant2[unit_idx] ? wdata2 : wdata3),
                 .wmask(grant0[unit_idx] ? wmask0 :
-                       grant2[unit_idx] ? wmask2 : wmask3),
+                       grant2[unit_idx] ? wmask2 : 64'hFFFF_FFFF_FFFF_FFFF),
                 .rdata(unit_rdata[unit_idx])
             );
         end
@@ -142,7 +142,7 @@ module DTCM_1MB #(
         .write(grant0_scalar ? write0 : write3),
         .addr(grant0_scalar ? addr0[9:0] : addr3[9:0]),
         .wdata(grant0_scalar ? wdata0 : wdata3),
-        .wmask(grant0_scalar ? wmask0 : wmask3),
+        .wmask(grant0_scalar ? wmask0 : 64'hFFFF_FFFF_FFFF_FFFF),
         .rdata(scalar_rdata)
     );
 

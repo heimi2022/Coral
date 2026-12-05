@@ -10,28 +10,22 @@ module tma_descriptor_tb;
             $fatal(1, "Pass +descriptors=<C-generated hex file>");
         $readmemh(descriptor_file, bytes);
         if ($bits(descriptor) != 512) $fatal(1, "Descriptor must occupy one 64B line");
-        if ($bits(descriptor.strides) != 32 || $bits(descriptor.shape_control) != 32)
-            $fatal(1, "Packed stride and shape fields must each occupy 32 bits");
+        if ($bits(descriptor.ddr_base_line) != 26 || $bits(descriptor.ddr_stride_lines) != 26 ||
+            $bits(descriptor.reserved) != 448)
+            $fatal(1, "DDR fields must occupy 8B with 56B reserved");
         for (integer sample = 0; sample < 4; sample++) begin
             for (integer i = 0; i < 64; i++)
                 line_data[i*8 +: 8] = bytes[sample*64 + i];
             descriptor = line_data;
-            if (descriptor.src_base !== (sample % 2 == 0 ? 32'h81234000 : 32'h00050000) ||
-                descriptor.dst_base !== (sample % 2 == 0 ? 32'h00050000 : 32'h81234000) ||
-                descriptor.strides.src_stride !== (sample < 2 ?
-                    (sample == 0 ? 16'd1024 : 16'd256) :
-                    (sample == 2 ? 16'd64 : 16'd65472)) ||
-                descriptor.strides.dst_stride !== (sample < 2 ?
-                    (sample == 0 ? 16'd256 : 16'd1024) :
-                    (sample == 2 ? 16'd65472 : 16'd64)) ||
-                descriptor.shape_control.row_blocks !== (sample < 2 ? 15'd4 : 15'd32767) ||
-                descriptor.shape_control.rows !== (sample < 2 ? 16'd128 : 16'd65535) ||
-                descriptor.shape_control.direction !== (sample % 2 == 0 ?
-                    TMA_DDR_TO_DTCM[0] : TMA_DTCM_TO_DDR[0]) ||
-                descriptor.reserved !== '0)
+            if ({descriptor.ddr_base_line, 6'b0} !== (sample == 0 ? 32'h81234000 :
+                    sample == 1 ? 32'h45678040 : sample == 2 ? 32'hffffffc0 : 32'd0) ||
+                {descriptor.ddr_stride_lines, 6'b0} !== (sample == 0 ? 32'd1024 :
+                    sample == 1 ? 32'h00010040 : sample == 2 ? 32'hffffffc0 : 32'd64) ||
+                descriptor.reserved !== '0 || descriptor.reserved_base !== '0 ||
+                descriptor.reserved_stride !== '0)
                 $fatal(1, "C/RTL descriptor layout mismatch, sample=%0d", sample);
         end
-        $display("PASS TMA descriptor C/RTL layout, both directions and field limits");
+        $display("PASS TMA descriptor C/RTL layout, 26bit DDR line/stride and reserved bits");
         $finish;
     end
 endmodule

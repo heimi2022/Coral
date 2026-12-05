@@ -3,51 +3,45 @@ module TMA #(
     parameter int AXI_ADDR_W = 32,
     parameter int AXI_DATA_W = 512,
     parameter int AXI_ID_W   = 1,
-    parameter int REG_IDX_W  = 2,
-    parameter int WRITE_OUTSTANDING_DEPTH = 4
+    parameter int READ_OUTSTANDING_DEPTH = 4,
+    parameter int WRITE_OUTSTANDING_DEPTH = 4,
+    parameter int CMD_QUEUE_DEPTH = 8,
+    // DTCM 的绝对字节基地址，要求 64B 对齐。
+    parameter logic [20:0] DTCM_BASE = 21'h10000
 ) (
     input  logic                     clk,
     input  logic                     rst_n,
 
-    // Matrix commands: mem_store_i selects STORE, otherwise LOAD.
-    input  logic                     mem_valid_i,
-    output logic                     mem_ready_o,
-    input  logic                     mem_store_i,
-    input  logic [ROB_AGE_W-1:0]              mem_rob_age_i,
-    input  logic [2:0]               mem_reg_i,
-    input  logic                     mem_ab_scale_sel_i, // 0: AB matrix, 1: AB scale
-    input  logic [1:0]               mem_elem_bytes_i,
-    input  logic [31:0]              mem_base_i,
-    input  logic [31:0]              mem_stride_i,
-    input  logic [7:0]               mem_rows_i,
-    input  logic [7:0]               mem_cols_i,
+    // 与 Core 的 TmaCommand 对应；两个行号均为绝对字节地址除以 64。
+    input  logic                     tma_valid_i,
+    output logic                     tma_ready_o,
+    input  logic [ROB_AGE_W-1:0]     tma_rob_age_i,
+    input  logic                     tma_ddr_to_dtcm_i,
+    input  logic [14:0]              tma_dtcm_line_i,
+    input  logic [14:0]              tma_descriptor_line_i,
+    input  logic [9:0]               tma_stride_lines_i,
+    input  logic [9:0]               tma_rows_i,
+    input  logic [7:0]               tma_row_blocks_i,
 
-    // Generic matrix-register read port used by store operations.
-    output logic                     matrix_rd_en_o,
-    output logic [REG_IDX_W-1:0]     matrix_rd_reg_o,
-    output logic [5:0]               matrix_rd_addr_o,
-    output logic                     matrix_rd_nblock_o,
-    output logic                     matrix_rd_half_o,
-    output logic [1:0]               matrix_rd_source_sel_o,
-    input  logic                     matrix_rd_valid_i,
-    input  logic [AXI_DATA_W-1:0]    matrix_rd_data_i,
+    // DTCM 读写共用口；valid && ready 时接收，写入固定覆盖完整 64B。
+    // 背压时请求字段必须保持。
+    output logic                     dtcm_valid_o,
+    input  logic                     dtcm_ready_i,
+    output logic                     dtcm_write_o,
+    // DTCM 内部的 64B 行号，已经减去 DTCM_BASE 对应的行号。
+    output logic [14:0]              dtcm_addr_o,
+    output logic [511:0]             dtcm_wdata_o,
+    // 接收读请求后的下一拍返回；返回不支持反压，发请求前必须预留空间。
+    input  logic                     dtcm_rvalid_i,
+    input  logic [511:0]             dtcm_rdata_i,
 
     output logic                     busy_o,
     output logic                     done_valid_o,
+    input  logic                     done_ready_i,
     output logic                     done_illegal_o,
     output logic                     done_fault_o,
-    output logic [ROB_AGE_W-1:0]              done_rob_age_o,
+    output logic [ROB_AGE_W-1:0]     done_rob_age_o,
     output logic [31:0]              done_fault_addr_o,
-
-    // AB 数据/scale 寄存器整行写口。
-    output logic                     ab_wr_en_o,
-    output logic [REG_IDX_W-1:0]     ab_wr_reg_o,
-    output logic [5:0]               ab_wr_row_o,
-    output logic [AXI_DATA_W-1:0]    ab_wr_data_o,
-    output logic                     ab_wr_dst_sel_o,
-    output logic                     c_wr_en_o,
-    output logic                     c_wr_half_o,
-    output logic                     c_wr_nblock_o,
 
     // DDR AXI master read address channel。
     output logic                     m_axi_arvalid_o,
@@ -85,213 +79,196 @@ module TMA #(
     input  logic [1:0]               m_axi_bresp_i
 );
 
-    localparam int LOAD_CMD_QUEUE_DEPTH = 3;
+    localparam int CMD_DATA_W = ROB_AGE_W + 59;
+    localparam logic [14:0] DTCM_BASE_LINE = DTCM_BASE[20:6];
+    typedef enum logic [2:0] {
+        IDLE,
+        DESCRIPTOR_REQUEST,
+        DESCRIPTOR_RESPONSE,
+        DESCRIPTOR_READY,
+        LOAD_WAIT,
+        COMPLETION
+    } state_t;
+    state_t state_q, state_next;
+    logic [14:0] dtcm_absolute_line;
+    logic descriptor_fire;
+    logic [25:0] ddr_base_line_q, ddr_stride_lines_q;
+    logic load_valid, load_ready;
+    logic load_done_valid, load_done_ready, load_done_fault;
+    logic load_write_valid, load_write_ready;
+    logic [14:0] load_write_addr;
+    logic [511:0] load_write_data;
 
-    // AXI 读返回错误由 TMALoad 汇报为 fault；对 MatrixCore 来说，
-    // 这类 DMA 完成属于 illegal/error 完成，必须透传到 done_illegal_o。
-    assign done_illegal_o = done_fault_o;
+    logic [CMD_DATA_W-1:0] cmd_fifo_data_in, cmd_fifo_data_out;
+    logic cmd_fifo_full, cmd_fifo_empty;
+    logic cmd_push, cmd_start;
+    logic command_active_q;
+    logic [ROB_AGE_W-1:0] cmd_rob_age;
+    logic cmd_ddr_to_dtcm;
+    logic [14:0] cmd_dtcm_line;
+    logic [14:0] cmd_descriptor_line;
+    logic [9:0] cmd_stride_lines, cmd_rows;
+    logic [7:0] cmd_row_blocks;
 
-    logic load_mem_ready_w;
-    logic load_busy_w;
-    logic load_done_valid_w;
-    logic load_done_fault_w;
-    logic [ROB_AGE_W-1:0] load_done_rob_age_w;
-    logic [31:0] load_done_fault_addr_w;
-    logic store_mem_ready_w;
-    logic store_busy_w;
-    logic store_done_valid_w;
-    logic store_done_fault_w;
-    logic [ROB_AGE_W-1:0] store_done_rob_age_w;
-    logic [AXI_ADDR_W-1:0] store_done_fault_addr_w;
-    logic store_awvalid_w;
-    logic store_wvalid_w;
-    logic [AXI_ID_W-1:0] store_awid_w;
-    logic [AXI_ADDR_W-1:0] store_awaddr_w;
-    logic [7:0] store_awlen_w;
-    logic [2:0] store_awsize_w;
-    logic [1:0] store_awburst_w;
-    logic [AXI_DATA_W-1:0] store_wdata_w;
-    logic [AXI_DATA_W-1:0] store_rd_data_w;
-    logic store_rd_valid_w;
-    logic store_rd_ready_w;
-    logic store_rd_convert_c_q;
-    logic store_cmd_valid_w;
-    logic [1:0] store_cmd_source_sel_w;
-    logic [AXI_DATA_W/8-1:0] store_wstrb_w;
-    logic store_wlast_w;
-    logic store_bready_w;
+    // 当前命令独立于 FIFO 队头保存；后续描述符读取和搬运均使用这一份上下文。
+    logic [ROB_AGE_W-1:0] rob_age_q;
+    logic ddr_to_dtcm_q;
+    // 绝对字节地址低 6 位恒为零，只保存行号；恢复地址时拼接 6'b0。
+    logic [14:0] dtcm_line_q;
+    logic [14:0] descriptor_line_q;
+    logic [9:0] stride_lines_q, rows_q;
+    logic [7:0] row_blocks_q;
 
-    logic store_done_pending_q;
-    logic store_fault_q;
-    logic [ROB_AGE_W-1:0] store_rob_age_q;
-    logic [31:0] store_fault_addr_q;
-    wire store_accept_enable = !store_done_pending_q && !store_done_valid_w;
+    assign tma_ready_o = !cmd_fifo_full;
+    assign cmd_push = tma_valid_i && tma_ready_o;
+    assign cmd_fifo_data_in = {tma_rob_age_i, tma_ddr_to_dtcm_i, tma_dtcm_line_i,
+        tma_descriptor_line_i, tma_stride_lines_i, tma_rows_i, tma_row_blocks_i};
 
-    assign mem_ready_o = mem_store_i ? (store_mem_ready_w && store_accept_enable) : load_mem_ready_w;
-    assign busy_o = load_busy_w || store_busy_w || store_done_pending_q;
-    // LOAD completion is a pulse and cannot be stalled. Retain STORE
-    // completion until the shared port is free; block new stores meanwhile.
-    assign done_valid_o = load_done_valid_w || store_done_pending_q;
-    assign done_fault_o = done_valid_o && (load_done_valid_w ? load_done_fault_w : store_fault_q);
-    assign done_rob_age_o = load_done_valid_w ? load_done_rob_age_w : store_rob_age_q;
-    assign done_fault_addr_o = load_done_valid_w ? load_done_fault_addr_w : store_fault_addr_q;
+    fifo #(
+        .DATA_WIDTH (CMD_DATA_W),
+        .DEPTH      (CMD_QUEUE_DEPTH)
+    ) u_cmd_fifo (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .wr_en_i    (cmd_push),
+        .wr_data_i  (cmd_fifo_data_in),
+        .full_o     (cmd_fifo_full),
+        .rd_en_i    (cmd_start),
+        .rd_data_o  (cmd_fifo_data_out),
+        .empty_o    (cmd_fifo_empty)
+    );
+
+    assign {cmd_rob_age, cmd_ddr_to_dtcm, cmd_dtcm_line, cmd_descriptor_line,
+            cmd_stride_lines, cmd_rows, cmd_row_blocks} = cmd_fifo_data_out;
+    assign command_active_q = state_q != IDLE;
+    assign cmd_start = !command_active_q && !cmd_fifo_empty;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            store_done_pending_q <= 1'b0;
-            store_fault_q <= 1'b0;
-            store_rob_age_q <= '0;
-            store_fault_addr_q <= '0;
-        end else begin
-            if (store_done_pending_q && !load_done_valid_w)
-                store_done_pending_q <= 1'b0;
-            if (store_done_valid_w) begin
-                store_done_pending_q <= 1'b1;
-                store_fault_q <= store_done_fault_w;
-                store_rob_age_q <= store_done_rob_age_w;
-                store_fault_addr_q <= store_done_fault_addr_w;
-            end
+            rob_age_q           <= '0;
+            ddr_to_dtcm_q       <= 1'b0;
+            dtcm_line_q         <= '0;
+            descriptor_line_q   <= '0;
+            stride_lines_q      <= '0;
+            rows_q              <= '0;
+            row_blocks_q        <= '0;
+        end else if (cmd_start) begin
+            rob_age_q           <= cmd_rob_age;
+            ddr_to_dtcm_q       <= cmd_ddr_to_dtcm;
+            dtcm_line_q         <= cmd_dtcm_line;
+            descriptor_line_q   <= cmd_descriptor_line;
+            stride_lines_q      <= cmd_stride_lines;
+            rows_q              <= cmd_rows;
+            row_blocks_q        <= cmd_row_blocks;
         end
     end
-    assign m_axi_awvalid_o = store_awvalid_w;
-    assign m_axi_awid_o    = store_awid_w;
-    assign m_axi_awaddr_o  = store_awaddr_w;
-    assign m_axi_awlen_o   = store_awlen_w;
-    assign m_axi_awsize_o  = store_awsize_w;
-    assign m_axi_awburst_o = store_awburst_w;
-    assign m_axi_wvalid_o  = store_wvalid_w;
-    assign m_axi_wdata_o   = store_wdata_w;
-    assign m_axi_wstrb_o   = store_wstrb_w;
-    assign m_axi_wlast_o   = store_wlast_w;
-    assign m_axi_bready_o  = store_bready_w;
 
-    TMALoad #(
-        .ROB_AGE_W              ( ROB_AGE_W            ),
-        .AXI_ADDR               ( AXI_ADDR_W           ),
-        .AXI_DATA               ( AXI_DATA_W           ),
-        .AXI_ID                 ( AXI_ID_W             ),
-        .REG_IDX                ( REG_IDX_W            ),
-            .ROW_BYTE_W             ( 9                    ),
-        .CMD_QUEUE_DEPTH        ( LOAD_CMD_QUEUE_DEPTH ),
-        .READ_OUTSTANDING_DEPTH ( 16                   )
-    ) u_tma_load (
-        .clk              ( clk                    ),
-        .rst_n            ( rst_n                  ),
-        .mem_valid_i      ( mem_valid_i && !mem_store_i ),
-        .mem_ready_o      ( load_mem_ready_w       ),
-        .mem_rob_age_i         ( mem_rob_age_i               ),
-        .mem_reg_i        ( mem_reg_i              ),
-        .mem_ab_scale_sel_i ( mem_ab_scale_sel_i   ),
-        .mem_elem_bytes_i ( mem_elem_bytes_i       ),
-        .mem_base_i       ( mem_base_i             ),
-        .mem_stride_i     ( mem_stride_i           ),
-        .mem_rows_i       ( mem_rows_i             ),
-        .mem_cols_i       ( mem_cols_i             ),
-        .busy_o           ( load_busy_w             ),
-        .done_valid_o     ( load_done_valid_w       ),
-        .done_fault_o     ( load_done_fault_w       ),
-        .done_rob_age_o        ( load_done_rob_age_w          ),
-        .done_fault_addr_o( load_done_fault_addr_w  ),
-        .ab_wr_en_o       ( ab_wr_en_o             ),
-        .ab_wr_reg_o      ( ab_wr_reg_o            ),
-        .ab_wr_row_o      ( ab_wr_row_o            ),
-        .ab_wr_data_o     ( ab_wr_data_o           ),
-        .ab_wr_dst_sel_o  ( ab_wr_dst_sel_o        ),
-        .c_wr_en_o        ( c_wr_en_o              ),
-        .c_wr_half_o      ( c_wr_half_o            ),
-        .c_wr_nblock_o    ( c_wr_nblock_o          ),
-        .m_axi_arvalid_o  ( m_axi_arvalid_o        ),
-        .m_axi_arready_i  ( m_axi_arready_i        ),
-        .m_axi_arid_o     ( m_axi_arid_o           ),
-        .m_axi_araddr_o   ( m_axi_araddr_o         ),
-        .m_axi_arlen_o    ( m_axi_arlen_o          ),
-        .m_axi_arsize_o   ( m_axi_arsize_o         ),
-        .m_axi_arburst_o  ( m_axi_arburst_o        ),
-        .m_axi_rvalid_i   ( m_axi_rvalid_i         ),
-        .m_axi_rready_o   ( m_axi_rready_o         ),
-        .m_axi_rid_i      ( m_axi_rid_i            ),
-        .m_axi_rdata_i    ( m_axi_rdata_i          ),
-        .m_axi_rresp_i    ( m_axi_rresp_i          ),
-        .m_axi_rlast_i    ( m_axi_rlast_i          )
-    );
-
-    // 矩阵读延迟固定一拍；来源跟随请求锁存，不能使用已切换的下一段上下文。
+    // 请求握手后撤销 valid，避免仲裁释放后重复读取同一描述符。
+    // 完成通知握手前始终保留当前命令，不能提前启动下一条命令。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
-            store_rd_convert_c_q <= 1'b0;
-        else if (matrix_rd_en_o)
-            store_rd_convert_c_q <= (matrix_rd_source_sel_o == 2'd2);
+            state_q <= IDLE;
+        else
+            state_q <= state_next;
     end
 
-    // 原始矩阵读返回先暂存和处理，再通过 ready/valid 送入 Store FIFO。
-    MatrixReadDataProcess #(
-        .DATA_W (AXI_DATA_W)
-    ) u_store_read_data_process (
-        .clk         (clk),
-        .rst_n       (rst_n),
-        .in_valid_i  (matrix_rd_valid_i),
-        .in_ready_o  (),
-        .in_data_i   (matrix_rd_data_i),
-        .convert_c_i (store_rd_convert_c_q),
-        .out_valid_o (store_rd_valid_w),
-        .out_ready_i (store_rd_ready_w),
-        .out_data_o  (store_rd_data_w)
+    assign descriptor_fire = state_q == DESCRIPTOR_REQUEST && dtcm_ready_i;
+    always @* begin
+        state_next = state_q;
+        case (state_q)
+            IDLE: if (cmd_start) state_next = DESCRIPTOR_REQUEST;
+            DESCRIPTOR_REQUEST: if (descriptor_fire) state_next = DESCRIPTOR_RESPONSE;
+            DESCRIPTOR_RESPONSE: if (dtcm_rvalid_i) state_next = DESCRIPTOR_READY;
+            // Store 暂未接通，保持上下文，不发送请求或伪造完成。
+            DESCRIPTOR_READY: if (load_valid && load_ready) state_next = LOAD_WAIT;
+            LOAD_WAIT: if (load_done_valid) state_next = COMPLETION;
+            COMPLETION: if (done_valid_o && done_ready_i) state_next = IDLE;
+            default: state_next = IDLE;
+        endcase
+    end
+
+    // 描述符低 8B 保存 DDR 起始行号和行跨度，各占一字的低 26bit，单位为 64B。
+    // 只接受已握手请求的返回；空闲、请求背压和 READY 期间的输入不会覆盖上下文。
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ddr_base_line_q <= '0;
+            ddr_stride_lines_q <= '0;
+        end else if (state_q == DESCRIPTOR_RESPONSE && dtcm_rvalid_i) begin
+            ddr_base_line_q <= dtcm_rdata_i[25:0];
+            ddr_stride_lines_q <= dtcm_rdata_i[57:32];
+        end
+    end
+
+    // 描述符和 Load 分阶段独占同一个 DTCM 端口，无需额外仲裁。
+    // 基地址转换集中在接口出口，CoreAxi 可直接连接 DTCM 的本地行号端口。
+    assign dtcm_absolute_line = state_q == LOAD_WAIT ? load_write_addr : descriptor_line_q;
+    assign dtcm_addr_o = dtcm_absolute_line - DTCM_BASE_LINE;
+    assign dtcm_valid_o = state_q == DESCRIPTOR_REQUEST ||
+                          (state_q == LOAD_WAIT && load_write_valid);
+    assign dtcm_write_o = state_q == LOAD_WAIT;
+    assign dtcm_wdata_o = state_q == LOAD_WAIT ? load_write_data : '0;
+    assign load_write_ready = state_q == LOAD_WAIT && dtcm_ready_i;
+
+    assign load_valid = state_q == DESCRIPTOR_READY && ddr_to_dtcm_q;
+    assign load_done_ready = state_q == COMPLETION && done_ready_i;
+
+    TMALoad #(
+        .AXI_ADDR (AXI_ADDR_W),
+        .AXI_DATA (AXI_DATA_W),
+        .AXI_ID   (AXI_ID_W),
+        .READ_OUTSTANDING_DEPTH (READ_OUTSTANDING_DEPTH)
+    ) u_load (
+        .clk (clk),
+        .rst_n (rst_n),
+        .load_valid_i (load_valid),
+        .load_ready_o (load_ready),
+        .load_ddr_line_i (ddr_base_line_q),
+        .load_ddr_stride_lines_i (ddr_stride_lines_q),
+        .load_dtcm_line_i (dtcm_line_q),
+        .load_dtcm_stride_lines_i (stride_lines_q),
+        .load_rows_i (rows_q),
+        .load_row_blocks_i (row_blocks_q),
+        .done_valid_o (load_done_valid),
+        .done_ready_i (load_done_ready),
+        .done_fault_o (load_done_fault),
+        .dtcm_write_valid_o (load_write_valid),
+        .dtcm_write_ready_i (load_write_ready),
+        .dtcm_write_addr_o (load_write_addr),
+        .dtcm_write_data_o (load_write_data),
+        .m_axi_arvalid_o (m_axi_arvalid_o),
+        .m_axi_arready_i (m_axi_arready_i),
+        .m_axi_arid_o (m_axi_arid_o),
+        .m_axi_araddr_o (m_axi_araddr_o),
+        .m_axi_arlen_o (m_axi_arlen_o),
+        .m_axi_arsize_o (m_axi_arsize_o),
+        .m_axi_arburst_o (m_axi_arburst_o),
+        .m_axi_rvalid_i (m_axi_rvalid_i),
+        .m_axi_rready_o (m_axi_rready_o),
+        .m_axi_rid_i (m_axi_rid_i),
+        .m_axi_rdata_i (m_axi_rdata_i),
+        .m_axi_rresp_i (m_axi_rresp_i),
+        .m_axi_rlast_i (m_axi_rlast_i)
     );
 
-    assign store_cmd_valid_w = mem_valid_i && mem_store_i && store_accept_enable;
-    // 0: AB, 1: AB scale, 2: C. mem_ab_scale_sel_i only selects AB/scale.
-    assign store_cmd_source_sel_w = mem_reg_i[2] ? 2'd2 :
-                                    (mem_ab_scale_sel_i ? 2'd1 : 2'd0);
-                                    
-    TMAStore #(
-        .ROB_AGE_W        ( ROB_AGE_W ),
-        .AXI_ADDR_W       ( AXI_ADDR_W ),
-        .AXI_DATA_W       ( AXI_DATA_W ),
-        .AXI_ID_W         ( AXI_ID_W   ),
-        .REG_IDX_W        ( REG_IDX_W ),
-        .WRITE_OUTSTANDING_DEPTH ( WRITE_OUTSTANDING_DEPTH )
-    ) u_tma_store (
-        .clk                    ( clk                    ),
-        .rst_n                  ( rst_n                  ),
-        .cmd_valid_i            ( store_cmd_valid_w        ),
-        .cmd_ready_o            ( store_mem_ready_w       ),
-        .cmd_rob_age_i               ( mem_rob_age_i                ),
-        .cmd_reg_i              ( mem_reg_i[REG_IDX_W-1:0] ),
-        .cmd_source_sel_i       ( store_cmd_source_sel_w   ),
-        .cmd_elem_bytes_i       ( mem_elem_bytes_i         ),
-        .cmd_base_i             ( mem_base_i               ),
-        .cmd_stride_i           ( mem_stride_i             ),
-        .cmd_rows_i             ( mem_rows_i               ),
-        .cmd_cols_i             ( mem_cols_i               ),
-        .busy_o                 ( store_busy_w             ),
-        .done_valid_o           ( store_done_valid_w       ),
-        .done_fault_o           ( store_done_fault_w       ),
-        .done_rob_age_o              ( store_done_rob_age_w          ),
-        .done_fault_addr_o      ( store_done_fault_addr_w  ),
-        .matrix_rd_en_o         ( matrix_rd_en_o            ),
-        .matrix_rd_reg_o        ( matrix_rd_reg_o           ),
-        .matrix_rd_addr_o       ( matrix_rd_addr_o          ),
-        .matrix_rd_nblock_o     ( matrix_rd_nblock_o        ),
-        .matrix_rd_half_o       ( matrix_rd_half_o          ),
-        .matrix_rd_source_sel_o ( matrix_rd_source_sel_o    ),
-        .matrix_rd_valid_i      ( store_rd_valid_w          ),
-        .matrix_rd_data_i       ( store_rd_data_w           ),
-        .matrix_rd_ready_o      ( store_rd_ready_w          ),
-        .m_axi_awvalid_o        ( store_awvalid_w           ),
-        .m_axi_awready_i        ( m_axi_awready_i          ),
-        .m_axi_awid_o           ( store_awid_w              ),
-        .m_axi_awaddr_o         ( store_awaddr_w            ),
-        .m_axi_awlen_o          ( store_awlen_w             ),
-        .m_axi_awsize_o         ( store_awsize_w            ),
-        .m_axi_awburst_o        ( store_awburst_w           ),
-        .m_axi_wvalid_o         ( store_wvalid_w            ),
-        .m_axi_wready_i         ( m_axi_wready_i            ),
-        .m_axi_wdata_o          ( store_wdata_w             ),
-        .m_axi_wstrb_o          ( store_wstrb_w              ),
-        .m_axi_wlast_o          ( store_wlast_w             ),
-        .m_axi_bvalid_i         ( m_axi_bvalid_i            ),
-        .m_axi_bready_o         ( store_bready_w            ),
-        .m_axi_bid_i            ( m_axi_bid_i               ),
-        .m_axi_bresp_i          ( m_axi_bresp_i             )
-    );
+    // Store 执行端下一步接入，当前保持 AXI 写通道空闲。
+    assign m_axi_awvalid_o = 1'b0;
+    assign m_axi_awid_o = '0;
+    assign m_axi_awaddr_o = '0;
+    assign m_axi_awlen_o = '0;
+    assign m_axi_awsize_o = 3'd6;
+    assign m_axi_awburst_o = 2'b01;
+    assign m_axi_wvalid_o = 1'b0;
+    assign m_axi_wdata_o = '0;
+    assign m_axi_wstrb_o = '0;
+    assign m_axi_wlast_o = 1'b0;
+    assign m_axi_bready_o = 1'b0;
+
+    // Load 保持完成状态；顶层只补上当前命令的 ROB 年龄，不重复缓存结果。
+    assign done_valid_o = state_q == COMPLETION && load_done_valid;
+    assign done_illegal_o = 1'b0;
+    assign done_fault_o = state_q == COMPLETION && load_done_fault;
+    assign done_rob_age_o = rob_age_q;
+    assign done_fault_addr_o = '0;
+    assign busy_o = command_active_q || !cmd_fifo_empty || cmd_push;
 
 endmodule
