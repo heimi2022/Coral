@@ -551,6 +551,25 @@ coralnpu_v2_binary(
 )
 
 cocotb_test_suite(
+    name = "tma_system",
+    simulators = ["verilator"],
+    testcases = [
+        "cpu_load_and_dependencies",
+        "cpu_load_axi_fault",
+        "store_stays_outside_load_engine",
+    ],
+    verilator_model = "//tests/cocotb/performance:matrix_dtcm_gemm_model",
+    tests_kwargs = {
+        "hdl_toplevel": "MatrixCoreMiniAxi",
+        "waves": False,
+        "seed": "42",
+        "test_module": ["tma_system_test.py"],
+        "deps": ["//coralnpu_test_utils:core_mini_axi_sim_interface"],
+        "size": "large",
+    },
+)
+
+cocotb_test_suite(
     name = "dtcm_320kb_integration",
     simulators = ["verilator"],
     testcases = ["axi_debug_320kb", "lsu_dedicated_64kb"],

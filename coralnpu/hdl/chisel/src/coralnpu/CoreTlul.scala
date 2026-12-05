@@ -27,6 +27,7 @@ class CoreTlul(p: Parameters, coreModuleName: String) extends RawModule {
 
         val tl_host = new OpenTitanTileLink.Host2Device(new TLULParameters(p))
         val tl_device = new OpenTitanTileLink.Device2Host(new TLULParameters(p))
+        val tma_axi = new AxiMasterIO(32, 512, 1)
 
         // Core status interrupts
         val halted = Output(Bool())
@@ -56,6 +57,7 @@ class CoreTlul(p: Parameters, coreModuleName: String) extends RawModule {
     io.dm <> coreAxi.io.dm
     hostBridge.io.axi <> coreAxi.io.axi_master
     deviceBridge.io.axi <> coreAxi.io.axi_slave
+    io.tma_axi <> coreAxi.io.tma_axi
 
     // Host bridge (shared between ibus and dbus)
     io.tl_host.a <> hostBridge.io.tl_a

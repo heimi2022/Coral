@@ -8,7 +8,8 @@ verilator_cocotb_model(
     name = "matrix_dtcm_gemm_model",
     trace = False,
     make_args = ["OPT_FAST=-O0"],
-    make_jobs = 4,
+    # Keep nested compilation serial on memory-limited WSL hosts.
+    make_jobs = 1,
     cflags = [flag for flag in VERILATOR_BUILD_ARGS if flag != "-DZVE32F_ON"] + ["-Wno-fatal"],
     hdl_toplevel = "MatrixCoreMiniAxi",
     verilog_source = "//hdl/chisel/src/coralnpu:MatrixCoreMiniAxi.sv",

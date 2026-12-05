@@ -30,7 +30,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
   }
 
   // Connect the actual Dispatch and Regfile, rather than fabricating bus operands.
-  class IngressTester(extensions: Boolean) extends Module {
+  class IngressTester(extensions: Boolean, loadOnly: Boolean = false) extends Module {
     private val p = parameters(extensions)
     val io = IO(new Bundle {
       val inst = Vec(p.instructionLanes, Flipped(Decoupled(new FetchInstruction(p))))
@@ -83,7 +83,10 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
     unit.io.req <> dispatch.io.lsu
     unit.io.busPort := regfile.io.busPort
     unit.io.complete := io.lsuDone
-    io.tma <> unit.io.tmaIssue
+    io.tma.valid := unit.io.tmaIssue.valid
+    io.tma.bits := unit.io.tmaIssue.bits
+    unit.io.tmaIssue.ready := io.tma.ready &&
+      (if (loadOnly) unit.io.tmaIssue.bits.ddrToDtcm else true.B)
     unit.io.tmaComplete := io.tmaDone
     io.tmaActive := unit.io.tmaActive
     io.lsuAge := unit.io.lsuIssue.bits.uop.robAge
@@ -191,6 +194,57 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
   }
 
   for (extensions <- Seq(false, true)) {
+    s"Wake a reserved Load-only TMA after engine backpressure without a completion, extensions=$extensions" in {
+      simulate(new IngressTester(extensions, loadOnly = true)) { dut =>
+        initialize(dut)
+        write(dut, 5, rs1(0x10080, 0x110040))
+        write(dut, 6, rs2(8, 2, 4))
+        write(dut, 7, 0x10080)
+        age(dut.io.age, 7)
+        dut.io.inst(0).bits.inst.poke(instruction().U)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.enqueued.expect(true.B)
+        dut.clock.step()
+        // Fill the visible window with dependent LSU loads. Their store bits
+        // are false, so selecting one would hide the Load-only engine's ready.
+        for ((register, instructionAge) <- Seq((9, 8), (10, 9))) {
+          age(dut.io.age, instructionAge)
+          dut.io.inst(0).bits.inst.poke(((7 << 15) | (2 << 12) | (register << 7) | 3).U)
+          dut.io.inst(0).ready.expect(true.B)
+          dut.clock.step()
+        }
+        dut.io.inst(0).valid.poke(false.B)
+        dut.clock.step(8)
+        dut.io.capacity.expect(5.U)
+        dut.io.candidateValid.expect(false.B)
+        dut.io.tma.ready.poke(true.B)
+        var issued = 0
+        for (_ <- 0 until 8) {
+          if (dut.io.tma.valid.peek().litToBoolean) {
+            dut.io.tma.bits.ddrToDtcm.expect(true.B)
+            dut.io.tma.bits.robAge.index.expect(7.U)
+            issued += 1
+          }
+          dut.io.lsuValid.expect(false.B)
+          dut.clock.step()
+        }
+        assert(issued == 1, "TMA did not wake when the Load-only engine became ready")
+        dut.io.tmaDone.valid.poke(true.B)
+        age(dut.io.tmaDone.bits, 7)
+        dut.clock.step()
+        dut.io.tmaDone.valid.poke(false.B)
+        val released = scala.collection.mutable.ArrayBuffer.empty[Int]
+        for (_ <- 0 until 8) {
+          if (dut.io.lsuValid.peek().litToBoolean) {
+            released += dut.io.lsuAge.index.peek().litValue.toInt
+          }
+          dut.clock.step()
+        }
+        assert(released.toSeq == Seq(8, 9))
+        dut.io.capacity.expect(8.U)
+      }
+    }
+
     s"Issue TMA snapshots after backpressure and release both ranges on completion, extensions=$extensions" in {
       simulate(new IngressTester(extensions)) { dut =>
         initialize(dut)

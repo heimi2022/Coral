@@ -453,6 +453,20 @@ chisel_library(
 )
 
 chisel_library(
+    name = "tma",
+    srcs = ["Tma.scala"],
+    resources = [
+        "//hdl/verilog/utils:tma_rtl",
+        "//hdl/verilog/matrix:fifo.sv",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":dtcm_1mb",
+        "//hdl/chisel/src/bus",
+    ],
+)
+
+chisel_library(
     name = "dtcm_1mb",
     srcs = ["Dtcm1MB.scala"],
     resources = ["//hdl/verilog/sram/DTCM:rtl"],
@@ -503,6 +517,7 @@ chisel_library(
         ":coralnpu_scalar",
         ":dtcm_1mb",
         ":dtcm_1mb_128",
+        ":tma",
         ":srams",
         "//hdl/chisel/src/bus",
         "//hdl/chisel/src/common",
@@ -640,7 +655,8 @@ chisel_cc_library(
         "--enableFloat=True",
         "--enableVerification=True",
     ],
-    emit_jvm_flags = ["-Xmx2500m"],
+    # Leave memory for firtool on 8 GiB WSL hosts; SerialGC also limits JVM overhead.
+    emit_jvm_flags = ["-Xmx1900m", "-XX:+UseSerialGC"],
     vopts = CORE_MINI_AXI_VOPTS,
 )
 

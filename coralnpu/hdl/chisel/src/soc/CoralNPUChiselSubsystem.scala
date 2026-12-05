@@ -64,6 +64,8 @@ class CoralNPUChiselSubsystemIO(val hostParams: Seq[bus.TLULParameters], val dev
   // The output from the Xbar is 128-bits / 6-bits, and we instantiate
   // width and TL->AXI bridges elsewhere to adapt the interfaces.
   val ddr_mem_axi = new AxiMasterIO(32, 256, 1)
+  // Dedicated TMA path is exposed independently; DDR arbitration is external.
+  val tma_axi = new AxiMasterIO(32, 512, 1)
 }
 
 import chisel3.experimental.BaseModule
@@ -122,7 +124,9 @@ class CoralNPUChiselSubsystem(val hostParams: Seq[bus.TLULParameters], val devic
           core_p.enableMatrix = p.enableMatrix
           core_p.itcmSizeKBytes = itcmSize.kBytes
           core_p.dtcmSizeKBytes = dtcmSize.kBytes
-          Module(new CoreTlul(core_p, config.name))
+          val core = Module(new CoreTlul(core_p, config.name))
+          io.tma_axi <> core.io.tma_axi
+          core
 
         case p: Spi2TlulParameters =>
           val spi2tlul_p = new Parameters

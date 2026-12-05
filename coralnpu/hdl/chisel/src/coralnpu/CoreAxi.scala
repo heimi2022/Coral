@@ -30,6 +30,8 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         // ITCM, DTCM, CSR
         val axi_slave = Flipped(new AxiMasterIO(p.axi2AddrBits, p.axi2DataBits, p.axi2IdBits))
         val axi_master = new AxiMasterIO(p.axi2AddrBits, p.axi2DataBits, p.axi2IdBits)
+        // Independent 64B DDR transfers; no conversion through the LSU AXI path.
+        val tma_axi = new AxiMasterIO(32, 512, 1)
         // Core status interrupts
         val halted = Output(Bool())
         val fault = Output(Bool())
@@ -95,10 +97,12 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val core_reset = Mux(io.te, (!io.aresetn.asBool).asAsyncReset, (csr.io.reset || dm.io.ndmreset).asAsyncReset)
         // module Core 
         val core = withClockAndReset(cg.io.clk_o, core_reset) { Core(p, coreModuleName) }
-        // The DDR TMA engine will connect here; no command is accepted yet.
-        core.io.tma.command.ready := false.B
-        core.io.tma.completion.valid := false.B
-        core.io.tma.completion.bits := 0.U.asTypeOf(core.io.tma.completion.bits)
+        val dtcmBase = memoryRegions.find(_.memType == MemoryRegionType.DMEM).get.memStart
+        val tma = withClockAndReset(cg.io.clk_o, core_reset) {
+            Module(new TmaWrapper(p, dtcmBase))
+        }
+        tma.io.core <> core.io.tma
+        io.tma_axi <> tma.io.axi
         // Keep the core clock available for abstract debug commands after
         // OpenOCD has observed the halt and deasserted haltreq.
         cg.io.enable := io.irq || (!csr.io.cg && !core.io.wfi) ||
@@ -187,7 +191,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
         val dtcmSizeBytes: Int = 1024 * p.dtcmSizeKBytes
         val dtcmWidth = p.axi2DataBits
         val dtcmEntries = dtcmSizeBytes / (dtcmWidth / 8)
-        val dtcmBase = memoryRegions.find(_.memType == MemoryRegionType.DMEM).get.memStart
         val dtcmWrapper = Module(new SRAM(p, log2Ceil(dtcmEntries)))
         val dtcmAdapter = Module(new Dtcm1MB128)
         val dtcm = Module(new Dtcm1MB)
@@ -224,11 +227,7 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
             dtcm.io.wdata2 := 0.U
             dtcm.io.wmask2 := 0.U
         }
-        // TMA is added as a DTCM client before its execution unit is integrated.
-        dtcm.io.tma.request.valid := false.B
-        dtcm.io.tma.request.bits.write := false.B
-        dtcm.io.tma.request.bits.addr := 0.U
-        dtcm.io.tma.request.bits.data := 0.U
+        dtcm.io.tma <> tma.io.dtcm
         val dtcmArbiter = Module(new FabricArbiter(p, tcmPortCount))
         dtcmArbiter.io.port <> dtcmWrapper.io.fabric
         dtcmArbiter.io.source(0).readDataAddr := MakeValid(

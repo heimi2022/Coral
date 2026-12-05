@@ -202,8 +202,11 @@ class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
     // 有待重查 QUEUED 项时优先重查；否则检查最老的未登记可见项。
     private val chooseQueued = recheckPending && hasQueuedUnchecked
     private val candidateValid = chooseQueued || hasUntrackedVisible
+    // 无待检查项时仍展示队首，供依赖方向/opcode 的执行端生成 ready。
+    // 空优先编码器的默认索引可能指向无效项，导致错过 ready 上升后的重查。
     private val candidateIndex = Mux(chooseQueued,
-        PriorityEncoder(queuedUnchecked.asUInt), PriorityEncoder(untrackedVisible.asUInt))
+        PriorityEncoder(queuedUnchecked.asUInt),
+        Mux(hasUntrackedVisible, PriorityEncoder(untrackedVisible.asUInt), 0.U))
     // 可见窗口索引只有 2 位；访问完整深度的 entries 时补足索引位宽。
     private val candidateEntryIndex = candidateIndex.pad(entryIndexBits)
     private val candidate = entries(candidateEntryIndex)
