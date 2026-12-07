@@ -31,10 +31,7 @@ class TmaBlackBox(p: Parameters, dtcmBase: BigInt) extends BlackBox(Map(
     val busy_o = Output(Bool())
     val done_valid_o = Output(Bool())
     val done_ready_i = Input(Bool())
-    val done_illegal_o = Output(Bool())
-    val done_fault_o = Output(Bool())
     val done_rob_age_o = Output(UInt(robAgeBits.W))
-    val done_fault_addr_o = Output(UInt(32.W))
     val m_axi_arvalid_o = Output(Bool())
     val m_axi_arready_i = Input(Bool())
     val m_axi_arid_o = Output(UInt(1.W))
@@ -66,7 +63,7 @@ class TmaBlackBox(p: Parameters, dtcmBase: BigInt) extends BlackBox(Map(
     val m_axi_bresp_i = Input(UInt(2.W))
   })
 
-  Seq("TMA.sv", "TMALoad.sv", "AxiReadBurstCtrl.sv").foreach { name =>
+  Seq("TMA.sv", "TMALoad.sv", "TMAStore.sv", "AxiReadBurstCtrl.sv").foreach { name =>
     addResource(s"hdl/verilog/utils/$name")
   }
   addResource("hdl/verilog/matrix/fifo.sv")
@@ -83,11 +80,10 @@ class TmaWrapper(p: Parameters, dtcmBase: BigInt) extends Module {
   engine.io.clk := clock
   engine.io.rst_n := !reset.asBool
 
-  val loadCommand = io.core.command.bits.ddrToDtcm
-  engine.io.tma_valid_i := io.core.command.valid && loadCommand
-  io.core.command.ready := engine.io.tma_ready_o && loadCommand
+  engine.io.tma_valid_i := io.core.command.valid
+  io.core.command.ready := engine.io.tma_ready_o
   engine.io.tma_rob_age_i := io.core.command.bits.robAge.asUInt
-  engine.io.tma_ddr_to_dtcm_i := loadCommand
+  engine.io.tma_ddr_to_dtcm_i := io.core.command.bits.ddrToDtcm
   engine.io.tma_dtcm_line_i := io.core.command.bits.dtcmLine
   engine.io.tma_descriptor_line_i := io.core.command.bits.descriptorLine
   engine.io.tma_stride_lines_i := io.core.command.bits.strideLines
@@ -96,7 +92,6 @@ class TmaWrapper(p: Parameters, dtcmBase: BigInt) extends Module {
 
   io.core.completion.valid := engine.io.done_valid_o
   io.core.completion.bits.robAge := engine.io.done_rob_age_o.asTypeOf(new RobAge(p))
-  io.core.completion.bits.fault := engine.io.done_fault_o
   engine.io.done_ready_i := io.core.completion.ready
 
   io.dtcm.request.valid := engine.io.dtcm_valid_o

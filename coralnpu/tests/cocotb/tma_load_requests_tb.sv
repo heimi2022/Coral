@@ -11,7 +11,7 @@ module tma_load_requests_tb #(
     logic [14:0] dtcm_line = 0;
     logic [9:0] stride_lines = 0, rows = 0;
     logic [7:0] blocks = 0;
-    logic done_valid, done_ready = 0, done_fault;
+    logic done_valid, done_ready = 0;
     logic write_valid, write_ready;
     logic [14:0] write_addr;
     logic [511:0] write_data;
@@ -49,7 +49,7 @@ module tma_load_requests_tb #(
         .load_ddr_line_i(ddr_line), .load_ddr_stride_lines_i(ddr_stride_lines),
         .load_dtcm_line_i(dtcm_line), .load_dtcm_stride_lines_i(stride_lines),
         .load_rows_i(rows), .load_row_blocks_i(blocks),
-        .done_valid_o(done_valid), .done_ready_i(done_ready), .done_fault_o(done_fault),
+        .done_valid_o(done_valid), .done_ready_i(done_ready),
         .dtcm_write_valid_o(write_valid), .dtcm_write_ready_i(write_ready),
         .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(write_data),
         .m_axi_arvalid_o(arvalid), .m_axi_arready_i(arready), .m_axi_araddr_o(araddr),
@@ -165,7 +165,7 @@ module tma_load_requests_tb #(
                     $fatal(1, "DTCM write mismatch at block %0d", write_count);
                 write_count = write_count + 1;
             end
-            if (done_valid && (done_fault || write_count != case_rows * case_blocks ||
+            if (done_valid && (write_count != case_rows * case_blocks ||
                 response_count != case_rows * case_blocks || expect_row != case_rows ||
                 request_count != expected_requests || head != tail))
                 $fatal(1, "Premature/incorrect completion");

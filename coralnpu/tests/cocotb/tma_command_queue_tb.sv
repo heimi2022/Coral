@@ -47,9 +47,9 @@ module tma_command_queue_tb #(
         .m_axi_arvalid_o(arvalid), .m_axi_arready_i(1'b0),
         .m_axi_rvalid_i(1'b0), .m_axi_rready_o(rready), .m_axi_rid_i(1'b0),
         .m_axi_rdata_i('0), .m_axi_rresp_i(2'b0), .m_axi_rlast_i(1'b1),
-        .m_axi_awvalid_o(awvalid), .m_axi_awready_i(1'b1),
+        .m_axi_awvalid_o(awvalid), .m_axi_awready_i(1'b0),
         .m_axi_wvalid_o(wvalid), .m_axi_wready_i(1'b1),
-        .m_axi_bvalid_i(1'b1), .m_axi_bready_o(bready),
+        .m_axi_bvalid_i(1'b0), .m_axi_bready_o(bready),
         .m_axi_bid_i(1'b0), .m_axi_bresp_i(2'b0)
     );
 
@@ -103,10 +103,10 @@ module tma_command_queue_tb #(
             if (dtcm_valid && dtcm_ready) reads <= reads + 1;
             if (dtcm_valid && (dtcm_write || dtcm_wdata != 0))
                 $fatal(1, "Descriptor request must be a read");
-            if (done || awvalid || wvalid || bready)
+            if (done || wvalid || bready || (awvalid && dut.ddr_to_dtcm_q))
                 $fatal(1, "Unexpected completion or DDR write request");
             if ((dut.state_q == dut.DESCRIPTOR_REQUEST || dut.state_q == dut.DESCRIPTOR_RESPONSE)
-                && arvalid) $fatal(1, "DDR request before descriptor response");
+                && (arvalid || awvalid)) $fatal(1, "DDR request before descriptor response");
         end
     end
 
@@ -161,7 +161,7 @@ module tma_command_queue_tb #(
             if (dut.cmd_fifo_data_out !== command_pattern(phase + 1))
                 $fatal(1, "Queue head order mismatch");
 
-            // 检查所有已接收 entry 的位宽和顺序；执行端未接通，因此尚不能正常出队。
+            // 检查所有已接收 entry 的位宽和顺序；DDR 被阻塞，当前命令尚不能完成。
             for (integer i = 0; i < CMD_QUEUE_DEPTH; i++) begin
                 if (dut.u_cmd_fifo.mem[(int'(dut.u_cmd_fifo.rd_addr) + i) % CMD_QUEUE_DEPTH]
                     !== command_pattern(phase + i + 1))
@@ -206,6 +206,7 @@ module tma_command_queue_tb #(
                 $fatal(1, "Descriptor data was not captured correctly");
             @(negedge clk);
             // READY 期间的输入变化不能覆盖已锁存的 DDR 参数。
+            dtcm_rvalid = 0;
             dtcm_rdata = ~descriptor_data;
             repeat (5) @(negedge clk);
             if (dut.ddr_base_line_q !== descriptor_data[25:0] ||

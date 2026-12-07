@@ -31,7 +31,8 @@ guarded_bazel() {
     return "$status"
 }
 
-testcases=(cpu_load_and_dependencies cpu_load_axi_fault store_stays_outside_load_engine)
+testcases=(cpu_load_and_dependencies cpu_load_ignores_rresp cpu_store_and_dependencies
+    cpu_store_ignores_bresp cpu_load_store_round_trip)
 if (($#)); then testcases=("$@"); fi
 targets=()
 for testcase in "${testcases[@]}"; do

@@ -262,9 +262,9 @@ class TmaCommand(p: Parameters) extends Bundle {
   val rowBlocks = UInt(8.W)
 }
 
+// TMA 假定 DDR 无错误，只返回完成命令的 ROB 年龄。
 class TmaCompletion(p: Parameters) extends Bundle {
   val robAge = new RobAge(p)
-  val fault = Bool()
 }
 
 // Viewed from Core: submit commands and receive completion notifications.

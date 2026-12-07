@@ -1,3 +1,8 @@
+/*
+当前实现 假设 DDR 传输过程中不会出现错误，且不支持中途取消命令。
+因此没有给出错误状态输出，命令完成后直接通知 Core。
+*/
+
 module TMA #(
     parameter int ROB_AGE_W = 7,
     parameter int AXI_ADDR_W = 32,
@@ -38,10 +43,7 @@ module TMA #(
     output logic                     busy_o,
     output logic                     done_valid_o,
     input  logic                     done_ready_i,
-    output logic                     done_illegal_o,
-    output logic                     done_fault_o,
     output logic [ROB_AGE_W-1:0]     done_rob_age_o,
-    output logic [31:0]              done_fault_addr_o,
 
     // DDR AXI master read address channel。
     output logic                     m_axi_arvalid_o,
@@ -87,6 +89,7 @@ module TMA #(
         DESCRIPTOR_RESPONSE,
         DESCRIPTOR_READY,
         LOAD_WAIT,
+        STORE_WAIT,
         COMPLETION
     } state_t;
     state_t state_q, state_next;
@@ -94,10 +97,15 @@ module TMA #(
     logic descriptor_fire;
     logic [25:0] ddr_base_line_q, ddr_stride_lines_q;
     logic load_valid, load_ready;
-    logic load_done_valid, load_done_ready, load_done_fault;
+    logic load_done_valid, load_done_ready;
     logic load_write_valid, load_write_ready;
     logic [14:0] load_write_addr;
     logic [511:0] load_write_data;
+    logic store_valid, store_ready;
+    logic store_done_valid, store_done_ready;
+    logic store_read_valid, store_read_ready;
+    logic [14:0] store_read_addr;
+    logic store_rvalid;
 
     logic [CMD_DATA_W-1:0] cmd_fifo_data_in, cmd_fifo_data_out;
     logic cmd_fifo_full, cmd_fifo_empty;
@@ -179,9 +187,12 @@ module TMA #(
             IDLE: if (cmd_start) state_next = DESCRIPTOR_REQUEST;
             DESCRIPTOR_REQUEST: if (descriptor_fire) state_next = DESCRIPTOR_RESPONSE;
             DESCRIPTOR_RESPONSE: if (dtcm_rvalid_i) state_next = DESCRIPTOR_READY;
-            // Store 暂未接通，保持上下文，不发送请求或伪造完成。
-            DESCRIPTOR_READY: if (load_valid && load_ready) state_next = LOAD_WAIT;
+            DESCRIPTOR_READY: begin
+                if (load_valid && load_ready) state_next = LOAD_WAIT;
+                else if (store_valid && store_ready) state_next = STORE_WAIT;
+            end
             LOAD_WAIT: if (load_done_valid) state_next = COMPLETION;
+            STORE_WAIT: if (store_done_valid) state_next = COMPLETION;
             COMPLETION: if (done_valid_o && done_ready_i) state_next = IDLE;
             default: state_next = IDLE;
         endcase
@@ -199,18 +210,25 @@ module TMA #(
         end
     end
 
-    // 描述符和 Load 分阶段独占同一个 DTCM 端口，无需额外仲裁。
+    // 描述符读取、Load 写入和 Store 读取分阶段独占 DTCM 端口，无需额外仲裁。
     // 基地址转换集中在接口出口，CoreAxi 可直接连接 DTCM 的本地行号端口。
-    assign dtcm_absolute_line = state_q == LOAD_WAIT ? load_write_addr : descriptor_line_q;
+    assign dtcm_absolute_line = state_q == LOAD_WAIT ? load_write_addr :
+                                state_q == STORE_WAIT ? store_read_addr : descriptor_line_q;
     assign dtcm_addr_o = dtcm_absolute_line - DTCM_BASE_LINE;
     assign dtcm_valid_o = state_q == DESCRIPTOR_REQUEST ||
-                          (state_q == LOAD_WAIT && load_write_valid);
+                          (state_q == LOAD_WAIT && load_write_valid) ||
+                          (state_q == STORE_WAIT && store_read_valid);
     assign dtcm_write_o = state_q == LOAD_WAIT;
     assign dtcm_wdata_o = state_q == LOAD_WAIT ? load_write_data : '0;
     assign load_write_ready = state_q == LOAD_WAIT && dtcm_ready_i;
+    assign store_read_ready = state_q == STORE_WAIT && dtcm_ready_i;
+    // 描述符返回只能更新顶层上下文，不能被 Store 当成源数据压入 FIFO。
+    assign store_rvalid = state_q == STORE_WAIT && dtcm_rvalid_i;
 
     assign load_valid = state_q == DESCRIPTOR_READY && ddr_to_dtcm_q;
-    assign load_done_ready = state_q == COMPLETION && done_ready_i;
+    assign store_valid = state_q == DESCRIPTOR_READY && !ddr_to_dtcm_q;
+    assign load_done_ready = state_q == COMPLETION && ddr_to_dtcm_q && done_ready_i;
+    assign store_done_ready = state_q == COMPLETION && !ddr_to_dtcm_q && done_ready_i;
 
     TMALoad #(
         .AXI_ADDR (AXI_ADDR_W),
@@ -230,7 +248,6 @@ module TMA #(
         .load_row_blocks_i (row_blocks_q),
         .done_valid_o (load_done_valid),
         .done_ready_i (load_done_ready),
-        .done_fault_o (load_done_fault),
         .dtcm_write_valid_o (load_write_valid),
         .dtcm_write_ready_i (load_write_ready),
         .dtcm_write_addr_o (load_write_addr),
@@ -250,25 +267,51 @@ module TMA #(
         .m_axi_rlast_i (m_axi_rlast_i)
     );
 
-    // Store 执行端下一步接入，当前保持 AXI 写通道空闲。
-    assign m_axi_awvalid_o = 1'b0;
-    assign m_axi_awid_o = '0;
-    assign m_axi_awaddr_o = '0;
-    assign m_axi_awlen_o = '0;
-    assign m_axi_awsize_o = 3'd6;
-    assign m_axi_awburst_o = 2'b01;
-    assign m_axi_wvalid_o = 1'b0;
-    assign m_axi_wdata_o = '0;
-    assign m_axi_wstrb_o = '0;
-    assign m_axi_wlast_o = 1'b0;
-    assign m_axi_bready_o = 1'b0;
+    TMAStore #(
+        .AXI_ADDR_W (AXI_ADDR_W),
+        .AXI_DATA_W (AXI_DATA_W),
+        .AXI_ID_W   (AXI_ID_W),
+        .WRITE_OUTSTANDING_DEPTH (WRITE_OUTSTANDING_DEPTH)
+    ) u_store (
+        .clk (clk),
+        .rst_n (rst_n),
+        .store_valid_i (store_valid),
+        .store_ready_o (store_ready),
+        .store_ddr_line_i (ddr_base_line_q),
+        .store_ddr_stride_lines_i (ddr_stride_lines_q),
+        .store_dtcm_line_i (dtcm_line_q),
+        .store_dtcm_stride_lines_i (stride_lines_q),
+        .store_rows_i (rows_q),
+        .store_row_blocks_i (row_blocks_q),
+        .dtcm_read_valid_o (store_read_valid),
+        .dtcm_read_ready_i (store_read_ready),
+        .dtcm_read_addr_o (store_read_addr),
+        .dtcm_rvalid_i (store_rvalid),
+        .dtcm_rdata_i (dtcm_rdata_i),
+        .done_valid_o (store_done_valid),
+        .done_ready_i (store_done_ready),
+        .m_axi_awvalid_o (m_axi_awvalid_o),
+        .m_axi_awready_i (m_axi_awready_i),
+        .m_axi_awid_o (m_axi_awid_o),
+        .m_axi_awaddr_o (m_axi_awaddr_o),
+        .m_axi_awlen_o (m_axi_awlen_o),
+        .m_axi_awsize_o (m_axi_awsize_o),
+        .m_axi_awburst_o (m_axi_awburst_o),
+        .m_axi_wvalid_o (m_axi_wvalid_o),
+        .m_axi_wready_i (m_axi_wready_i),
+        .m_axi_wdata_o (m_axi_wdata_o),
+        .m_axi_wstrb_o (m_axi_wstrb_o),
+        .m_axi_wlast_o (m_axi_wlast_o),
+        .m_axi_bvalid_i (m_axi_bvalid_i),
+        .m_axi_bready_o (m_axi_bready_o),
+        .m_axi_bid_i (m_axi_bid_i),
+        .m_axi_bresp_i (m_axi_bresp_i)
+    );
 
-    // Load 保持完成状态；顶层只补上当前命令的 ROB 年龄，不重复缓存结果。
-    assign done_valid_o = state_q == COMPLETION && load_done_valid;
-    assign done_illegal_o = 1'b0;
-    assign done_fault_o = state_q == COMPLETION && load_done_fault;
+    // 当前执行端保持完成状态；顶层按方向选择结果并补上 ROB 年龄。
+    assign done_valid_o = state_q == COMPLETION &&
+                          (ddr_to_dtcm_q ? load_done_valid : store_done_valid);
     assign done_rob_age_o = rob_age_q;
-    assign done_fault_addr_o = '0;
     assign busy_o = command_active_q || !cmd_fifo_empty || cmd_push;
 
 endmodule

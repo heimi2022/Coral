@@ -555,8 +555,10 @@ cocotb_test_suite(
     simulators = ["verilator"],
     testcases = [
         "cpu_load_and_dependencies",
-        "cpu_load_axi_fault",
-        "store_stays_outside_load_engine",
+        "cpu_load_ignores_rresp",
+        "cpu_store_and_dependencies",
+        "cpu_store_ignores_bresp",
+        "cpu_load_store_round_trip",
     ],
     verilator_model = "//tests/cocotb/performance:matrix_dtcm_gemm_model",
     tests_kwargs = {

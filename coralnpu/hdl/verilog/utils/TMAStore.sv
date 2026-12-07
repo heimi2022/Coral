@@ -1,48 +1,44 @@
-/* 
-    矩阵寄存器到 DDR 的通用 Store 引擎。 
-    1. 当前DMA 对矩阵寄存器读出默认 发出请求后会的下一周期 即可返回数据。 否则需要修改反压逻辑
-    2. 软件使用上 存储的地址 需要 64B 对齐，否则wstrb 逻辑会有问题
-
-*/
+/*
+ * DTCM -> DDR Store 数据通路。
+ * 一次执行一条命令，命令内最多 WRITE_OUTSTANDING_DEPTH 个 burst 等待 B 响应。
+ * 源/目标行号和 stride 均以 64B 为单位，AXI 地址出口才恢复为字节地址。
+ * 上游保证 rows、row_blocks 非零，地址范围合法；本模块不做非对齐拼接或尾字节掩码。
+ * DDR 约定无错误，BRESP 不参与控制；仍须等待全部 B 响应才能报告完成。
+ * TMA 顶层负责读取描述符、保存 RobAge 并转换 DTCM 基地址。
+ */
 module TMAStore #(
-    parameter int ROB_AGE_W = 7,
     parameter int AXI_ADDR_W              = 32,
     parameter int AXI_DATA_W              = 512,
     parameter int AXI_ID_W                = 1,
-    parameter int REG_IDX_W               = 2,
-    parameter int ROW_IDX_W               = 6,
     parameter int WRITE_OUTSTANDING_DEPTH = 4
 ) (
     input  logic                         clk,
     input  logic                         rst_n,
 
-    input  logic                         cmd_valid_i,
-    output logic                         cmd_ready_o,
-    input  logic [ROB_AGE_W-1:0]                  cmd_rob_age_i,
-    input  logic [REG_IDX_W-1:0]         cmd_reg_i,
-    input  logic [1:0]                   cmd_source_sel_i,
-    input  logic [1:0]                   cmd_elem_bytes_i,
-    input  logic [AXI_ADDR_W-1:0]        cmd_base_i,
-    input  logic [31:0]                  cmd_stride_i,
-    input  logic [7:0]                   cmd_rows_i,
-    input  logic [7:0]                   cmd_cols_i,
+    // 命令仅在 valid && ready 时锁存；完成通知被接收前不接收下一条命令。
+    input  logic                         store_valid_i,
+    output logic                         store_ready_o,
+    input  logic [25:0]                  store_ddr_line_i,
+    input  logic [25:0]                  store_ddr_stride_lines_i,
+    input  logic [14:0]                  store_dtcm_line_i,
+    input  logic [9:0]                   store_dtcm_stride_lines_i,
+    // 两侧搬运相同的行数及每行块数，但各自的行跨度可以不同。
+    input  logic [9:0]                   store_rows_i,
+    input  logic [7:0]                   store_row_blocks_i,
 
-    output logic                         busy_o,
+    // 请求握手后下一拍返回完整 64B，返回端没有 ready，必须在发请求前预留空间。
+    // 输出绝对行号，不在这里减 DTCM_BASE；背压期间请求地址保持不变。
+    output logic                         dtcm_read_valid_o,
+    input  logic                         dtcm_read_ready_i,
+    output logic [14:0]                  dtcm_read_addr_o,
+    input  logic                         dtcm_rvalid_i,
+    input  logic [AXI_DATA_W-1:0]        dtcm_rdata_i,
+
+    // 最后一笔 B 握手后报告完成，valid 保持至 done 握手；约定 DDR 不返回错误。
     output logic                         done_valid_o,
-    output logic                         done_fault_o,
-    output logic [ROB_AGE_W-1:0]                  done_rob_age_o,
-    output logic [AXI_ADDR_W-1:0]        done_fault_addr_o,
+    input  logic                         done_ready_i,
 
-    output logic                         matrix_rd_en_o,
-    output logic [REG_IDX_W-1:0]         matrix_rd_reg_o,
-    output logic [ROW_IDX_W-1:0]         matrix_rd_addr_o,
-    output logic                         matrix_rd_nblock_o,
-    output logic                         matrix_rd_half_o,
-    output logic [1:0]                   matrix_rd_source_sel_o,
-    input  logic                         matrix_rd_valid_i,
-    input  logic [AXI_DATA_W-1:0]        matrix_rd_data_i,
-    output logic                         matrix_rd_ready_o,
-
+    // AW 发 burst 地址，W 按 AW 顺序送数据，B 每个 burst 返回一次写响应。
     output logic                         m_axi_awvalid_o,
     input  logic                         m_axi_awready_i,
     output logic [AXI_ID_W-1:0]          m_axi_awid_o,
@@ -62,324 +58,267 @@ module TMAStore #(
     input  logic [AXI_ID_W-1:0]          m_axi_bid_i,
     input  logic [1:0]                   m_axi_bresp_i
 );
-    localparam int BYTE_COUNT        = AXI_DATA_W / 8;
-    localparam int BYTE_LG2          = $clog2(BYTE_COUNT);
-    localparam int PAGE_OFFSET_W     = 12;
-    localparam int PAGE_LEN_W        = PAGE_OFFSET_W - BYTE_LG2;
-    localparam int ROW_BYTES_W       = 10;
-    localparam int DATA_FIFO_DEPTH   = 2;
-    // 包含 TMA 中读数据处理模块的一拍缓存；返回接口遵循 ready/valid。
-    localparam int READ_CAPACITY     = DATA_FIFO_DEPTH + 1;
-    localparam int READ_COUNT_W      = $clog2(READ_CAPACITY + 1);
-    localparam int OUT_COUNT_W       = $clog2(WRITE_OUTSTANDING_DEPTH + 1);
 
+    // 数据 FIFO 只缓存 64B beat，不缓存整行或整条命令的数据。
+    localparam int DATA_FIFO_DEPTH = 2;
+    localparam int READ_COUNT_W = $clog2(DATA_FIFO_DEPTH + 1);
+    localparam int OUT_COUNT_W = $clog2(WRITE_OUTSTANDING_DEPTH + 1);
 
-    // 一个 entry 对应一个不跨 4KB 的 AXI burst。
-    localparam int AW_CTX_DATA_W = AXI_ADDR_W + 8 + REG_IDX_W + 2 + ROW_IDX_W + 8 + ROW_BYTES_W + 1;
-    localparam int RESP_DATA_W = AXI_ADDR_W + 1;
-    localparam int W_CTX_DATA_W = AXI_ADDR_W + 8 + 8 + ROW_BYTES_W + 1;
+    // AW 接受后保存源 DTCM 范围，后续 DTCM 读取按 AW 顺序进行。
+    // {DTCM 绝对起始行, beat 数}。
+    localparam int AW_CTX_DATA_W = 15 + 7;
+    // W 上下文只保存 burst 的 beat 数。
+    localparam int W_CTX_DATA_W = 7;
 
-    logic                       cmd_start;
-    logic                       command_active_q;
-    logic [ROB_AGE_W-1:0]        age_q;
-    logic [ROW_BYTES_W-1:0]     cmd_row_bytes_calc;
-    logic [7:0]                 cmd_len_calc;
+    // 地址生成侧可以领先于数据侧；上下文 FIFO 把旧 burst 的地址快照传给后级。
+    logic command_active_q;
+    logic cmd_fire;
+    logic [25:0] ddr_row_base_q; // 当前逻辑行的 DDR 起点，不随行内拆 burst 改变。
+    logic [25:0] ddr_line_q;
+    logic [25:0] ddr_stride_q;
+    logic [14:0] dtcm_row_base_q;
+    logic [9:0] dtcm_stride_q;
+    logic [9:0] rows_left_q;
+    logic [7:0] row_blocks_q;
+    logic [7:0] blocks_left_q;
+    logic [7:0] block_offset_q; // 当前 burst 在该逻辑行内的 64B 块偏移。
+    logic gen_active_q;
 
-    logic                       gen_active_q;
-    logic [REG_IDX_W-1:0]       gen_reg_q;
-    logic [1:0]                 gen_source_sel_q;
-    logic [AXI_ADDR_W-1:0]      gen_addr_q;
-    logic [31:0]                gen_stride_q;
-    logic [7:0]                 gen_rows_q;
-    logic [7:0]                 gen_row_len_q;
-    logic [ROW_BYTES_W-1:0]         gen_row_bytes_q;
-    logic [ROW_IDX_W-1:0]       gen_row_q;
-    logic [ROW_IDX_W:0]         gen_row_p1;
-    logic [7:0]                 gen_segment_offset_q;
-    logic [8:0]                 gen_segment_offset_next;
-    logic [PAGE_LEN_W-1:0]      gen_page_len;
-    logic [7:0]                 gen_remaining_len;
-    logic [7:0]                 gen_segment_len;
-    logic                       gen_segment_last;
-    logic                       gen_command_last;
-    logic [AXI_ADDR_W-1:0]      gen_segment_addr;
+    logic [6:0] page_blocks;
+    logic [6:0] segment_beats;
+    logic segment_row_last;
+    logic segment_command_last;
+    logic [14:0] segment_dtcm_line;
+    logic aw_fire;
+    logic b_fire;
+    // 从 AW 握手到 B 握手计数；即便 WLAST 已发送，该 burst 仍占在途槽。
+    logic [OUT_COUNT_W-1:0] axi_outstanding_q;
 
-    // AW 已握手的 burst 上下文。W 只能按照该 FIFO 的顺序发送数据。
-    logic [AW_CTX_DATA_W-1:0]   aw_ctx_data_in;
-    logic [AW_CTX_DATA_W-1:0]   aw_ctx_data_out;
-    logic                       aw_ctx_full;
-    logic                       aw_ctx_empty;
-    logic                       aw_ctx_pop;
-    logic [AXI_ADDR_W-1:0]      aw_ctx_addr;
-    logic [7:0]                 aw_ctx_len;
-    logic [REG_IDX_W-1:0]       aw_ctx_reg;
-    logic [1:0]                 aw_ctx_source_sel;
-    logic [ROW_IDX_W-1:0]       aw_ctx_matrix_row;
-    logic [7:0]                 aw_ctx_beat_offset;
-    logic [ROW_BYTES_W-1:0]     aw_ctx_row_bytes;
-    logic                       aw_ctx_command_last;
+    logic [AW_CTX_DATA_W-1:0] aw_ctx_data_in;
+    logic [AW_CTX_DATA_W-1:0] aw_ctx_data_out;
+    logic aw_ctx_full;
+    logic aw_ctx_empty;
+    logic aw_ctx_pop;
+    logic [14:0] aw_ctx_dtcm_line;
+    logic [6:0] aw_ctx_beats;
 
-    logic [OUT_COUNT_W-1:0]     axi_outstanding_q;
-    logic                       aw_handshake;
-    logic                       b_handshake;
-    logic                       aw_can_issue;
+    // DTCM 源读取侧只持有正在读取的一个 burst，不跟随地址生成侧直接跳行。
+    logic dtcm_active_q;
+    logic [14:0] dtcm_line_q;
+    logic [6:0] dtcm_beats_left_q;
+    logic dtcm_read_fire;
+    logic dtcm_burst_done;
+    logic [READ_COUNT_W-1:0] read_reserved_q;
 
-    logic                       w_active_q;
-    logic [AXI_ADDR_W-1:0]      w_addr_q;
-    logic [7:0]                 w_len_q;
-    logic [7:0]                 w_beat_offset_q;
-    logic [ROW_BYTES_W-1:0]     w_row_bytes_q;
-    logic                       w_command_last_q;
+    logic [AXI_DATA_W-1:0] data_fifo_data_out;
+    logic data_fifo_full;
+    logic data_fifo_empty;
+    logic data_fifo_push;
+    logic w_fire;
 
-    logic [AXI_ADDR_W-1:0]      w_addr;
-    logic [7:0]                 w_len;
-    logic [7:0]                 w_beat_offset;
-    logic [ROW_BYTES_W-1:0]     w_row_bytes;
-    logic                       w_command_last;
+    logic [W_CTX_DATA_W-1:0] w_ctx_data_in;
+    logic [W_CTX_DATA_W-1:0] w_ctx_data_out;
+    logic w_ctx_full;
+    logic w_ctx_empty;
+    logic w_ctx_pop;
+    logic [6:0] w_ctx_beats;
 
-    logic [7:0]                 w_beat_q;
-    logic [8:0]                 w_global_beat;
-    logic                       w_last;
-    logic [AXI_DATA_W/8-1:0]    w_strb;
-    logic                       w_burst_done;
-    integer                     strb_idx;
+    logic w_active_q;
+    logic [6:0] w_burst_beats_q;
+    logic [6:0] w_beat_index_q;
+    logic [6:0] w_beat_index_p1;
+    logic w_last;
+    logic w_burst_done;
 
-    logic [W_CTX_DATA_W-1:0]    w_ctx_data_in, w_ctx_data_out;
-    logic                       w_ctx_full, w_ctx_empty, w_ctx_pop;
-    logic                       read_active_q, read_burst_done;
-    logic [REG_IDX_W-1:0]       read_reg_q;
-    logic [ROW_IDX_W-1:0]       read_row_q;
-    logic [1:0]                 read_source_sel_q;
+    logic done_valid_q;
+    logic done_fire;
 
-    // 只有深度 2 的 beat FIFO，不再缓存整行矩阵数据。
-    logic [AXI_DATA_W-1:0]          data_fifo_data_out;
-    logic                           data_fifo_empty;
-    logic                           data_fifo_full;
-    logic                           data_fifo_push;
-    logic                           w_handshake;
+    // 0) 命令入口：命令队列和 RobAge 属于顶层，本模块只有当前命令上下文。
+    assign store_ready_o = !command_active_q;
+    assign cmd_fire = store_valid_i && store_ready_o;
 
-    logic [READ_COUNT_W-1:0]        read_reserved_q;
-    logic [7:0]                     read_issue_beat_q;
-    logic [8:0]                     read_last_beat_q;
-
-    logic [RESP_DATA_W-1:0]         resp_fifo_data_in;
-    logic [RESP_DATA_W-1:0]         resp_fifo_data_out;
-    logic                           resp_fifo_full;
-    logic                           resp_fifo_empty;
-    logic                           resp_fifo_push;
-    logic                           resp_fifo_pop;
-    logic [AXI_ADDR_W-1:0]          resp_fifo_addr;
-    logic                           resp_fifo_command_last;
-    logic                           done_fault_q;
-    logic [AXI_ADDR_W-1:0]          done_fault_addr_q;
-
-    integer idx;
-
-    // len 统一表示 beat 数减一，0 表示 1 beat；上游保证列数合法且非零。
-    assign cmd_row_bytes_calc = {2'b0, cmd_cols_i} << cmd_elem_bytes_i;
-    assign cmd_len_calc = (cmd_row_bytes_calc - 1'b1) >> BYTE_LG2;
-
-    // 顶层统一排队；直到最后一个 B 响应返回，本模块都占用当前命令。
-    assign cmd_ready_o = !busy_o;
-    assign cmd_start = cmd_valid_i && cmd_ready_o;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             command_active_q <= 1'b0;
-            age_q <= '0;
-        end else if (cmd_start) begin
+        end else if (cmd_fire) begin
             command_active_q <= 1'b1;
-            age_q <= cmd_rob_age_i;
-        end else if (done_valid_o) begin
+        end else if (done_fire) begin   // 命令写回完成
             command_active_q <= 1'b0;
         end
     end
 
-    // 命令参数寄存器。
+    // 命令参数在整个搬运过程中保持不变。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            gen_reg_q        <= '0;
-            gen_source_sel_q <= '0;
-            gen_stride_q     <= '0;
-            gen_row_len_q    <= '0;
-            gen_row_bytes_q  <= '0;
-            gen_rows_q       <= '0;
-        end else if (cmd_start) begin
-            gen_reg_q        <= cmd_reg_i;
-            gen_source_sel_q <= cmd_source_sel_i;
-            gen_stride_q     <= cmd_stride_i;
-            gen_row_len_q    <= cmd_len_calc;
-            gen_row_bytes_q  <= cmd_row_bytes_calc;
-            gen_rows_q       <= cmd_rows_i;
+            ddr_stride_q <= '0;
+            dtcm_stride_q <= '0;
+            row_blocks_q <= '0;
+        end else if (cmd_fire) begin
+            ddr_stride_q <= store_ddr_stride_lines_i;
+            dtcm_stride_q <= store_dtcm_stride_lines_i;
+            row_blocks_q <= store_row_blocks_i;
         end
     end
 
-    // 最后一个 AW 握手后，当前命令的地址生成结束。
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            gen_active_q <= 1'b0;
-        end else if (cmd_start) begin
-            gen_active_q <= 1'b1;
-        end else if (aw_handshake && gen_command_last) begin
-            gen_active_q <= 1'b0;
-        end
-    end
+    // 1) AW 地址生成：取当前逻辑行剩余块数和页内剩余块数的较小值。
 
-    // AW 握手后推进当前行；背压期间保持行号和地址描述不变。
-    assign gen_row_p1 = {1'b0, gen_row_q} + 1'b1;
+    assign aw_fire = m_axi_awvalid_o && m_axi_awready_i;
+    // 当前行剩余块数：行内扣除已接受的 burst，换行时重装，命令末尾保持原值。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            gen_row_q            <= '0;
-        end else if (aw_handshake) begin
-            if (gen_segment_last) begin
-                if (gen_row_p1 == gen_rows_q)
-                    gen_row_q <= '0;
-                else
-                    gen_row_q <= gen_row_p1[ROW_IDX_W-1:0];
+            blocks_left_q <= '0;
+        end else if (cmd_fire) begin
+            blocks_left_q <= store_row_blocks_i;
+        end else if (aw_fire) begin
+            if (!segment_row_last) begin
+                blocks_left_q <= blocks_left_q - {1'b0, segment_beats};
+            end else if (rows_left_q != 10'd1) begin
+                blocks_left_q <= row_blocks_q;
             end
         end
     end
 
-    assign gen_segment_last = gen_segment_len == gen_remaining_len;
+    // 每个 DDR 页包含 64 个 64B 行；7 位能表示完整的 64 beat burst。
+    assign page_blocks = 7'd64 - {1'b0, ddr_line_q[5:0]};
+    assign segment_beats = blocks_left_q < {1'b0, page_blocks} ?
+        {1'b0, blocks_left_q} : page_blocks;
+    // 行尾只表示该 burst 覆盖当前行末尾，整条命令结束还需判断剩余行数。
+    assign segment_row_last = {1'b0, blocks_left_q} == segment_beats;
+    assign segment_command_last = segment_row_last && (rows_left_q == 10'd1);
 
-    assign gen_remaining_len = gen_row_len_q - gen_segment_offset_q;
-    // 地址按 beat 对齐，页面剩余长度减一等于页内 beat 偏移逐位取反。
-    assign gen_page_len = ~gen_segment_addr[PAGE_OFFSET_W-1:BYTE_LG2];
-    assign gen_segment_len = (gen_remaining_len > gen_page_len)?  8'(gen_page_len) : gen_remaining_len;
-    // offset 是实际 beat 偏移，推进时才将 len 转回 beat 数；保留进位。
-    assign gen_segment_offset_next = {1'b0, gen_segment_offset_q} +
-                                     {1'b0, gen_segment_len} + 9'd1;
+    // 命令接收后开始生成 AW，最后一个 burst 的 AW 握手后停止。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            gen_segment_offset_q <= '0;
-        end else if (aw_handshake) begin
-            if (gen_segment_last)
-                gen_segment_offset_q <= '0;
-            else
-                gen_segment_offset_q <= gen_segment_offset_next[7:0];
+            gen_active_q <= 1'b0;
+        end else if (cmd_fire) begin
+            gen_active_q <= 1'b1;
+        end else if (aw_fire && segment_command_last) begin
+            gen_active_q <= 1'b0;
         end
     end
 
-    // 当前矩阵行在 DDR 中的起始地址。命令开始时加载基地址；完成一行后按 stride 移动到下一行。
+    // AW 握手后才推进两侧行起点；源数据读取使用 FIFO 中的快照。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            gen_addr_q <= '0;
-        end else if (cmd_start) begin
-            gen_addr_q <= cmd_base_i;
-        end else if (aw_handshake && gen_segment_last && (gen_row_p1 != gen_rows_q)) begin
-            gen_addr_q <= gen_addr_q + gen_stride_q;
+            ddr_row_base_q <= '0;
+            dtcm_row_base_q <= '0;
+        end else if (cmd_fire) begin
+            ddr_row_base_q <= store_ddr_line_i;
+            dtcm_row_base_q <= store_dtcm_line_i;
+        end else if (aw_fire && segment_row_last && rows_left_q != 10'd1) begin
+            ddr_row_base_q <= ddr_row_base_q + ddr_stride_q;
+            dtcm_row_base_q <= dtcm_row_base_q + dtcm_stride_q;
         end
     end
 
-    //当前 burst 的起始地址
-    assign gen_segment_addr = gen_addr_q + (AXI_ADDR_W'(gen_segment_offset_q) << BYTE_LG2);
-    assign gen_command_last = gen_segment_last && (gen_row_p1 == gen_rows_q);
-    assign aw_ctx_data_in = {gen_segment_addr, gen_segment_len, gen_reg_q, gen_source_sel_q,
-        gen_row_q, gen_segment_offset_q, gen_row_bytes_q, gen_command_last };
-
-    assign aw_can_issue    = gen_active_q && (axi_outstanding_q < WRITE_OUTSTANDING_DEPTH);
-
+    // 待发 burst 的 DDR 绝对起始行号；AW 未握手时保持，行尾切换到下一逻辑行。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            axi_outstanding_q <= '0;
-        end else begin
-            case ({aw_handshake, b_handshake})
-                2'b10: axi_outstanding_q <= axi_outstanding_q + 1'b1;
-                2'b01: axi_outstanding_q <= axi_outstanding_q - 1'b1;
-                default: axi_outstanding_q <= axi_outstanding_q;
-            endcase
+            ddr_line_q <= '0;
+        end else if (cmd_fire) begin
+            ddr_line_q <= store_ddr_line_i;
+        end else if (aw_fire) begin
+            if (!segment_row_last) begin
+                ddr_line_q <= ddr_line_q + {19'b0, segment_beats};
+            end else if (rows_left_q != 10'd1) begin
+                ddr_line_q <= ddr_row_base_q + ddr_stride_q;
+            end
         end
     end
 
-    /********************** AW 通道 **************************/
-    assign m_axi_awvalid_o = aw_can_issue;
-    assign m_axi_awid_o    = '0;
-    assign m_axi_awaddr_o  = gen_segment_addr;
-    assign m_axi_awlen_o   = gen_segment_len;
-    assign m_axi_awsize_o  = BYTE_LG2[2:0];
+    // 满 4 笔时不再发 AW，必须等某个 B 返回释放槽位；不是等 WLAST 就释放。
+    assign m_axi_awvalid_o = gen_active_q &&!aw_ctx_full &&
+        (axi_outstanding_q < OUT_COUNT_W'(WRITE_OUTSTANDING_DEPTH));
+    assign m_axi_awid_o = '0;
+    assign m_axi_awaddr_o = AXI_ADDR_W'(ddr_line_q) << 6;
+    // AXI 的 LEN 是 beat 数减一，SIZE=6 表示每 beat 2^6=64B，BURST=01 表示递增。
+    assign m_axi_awlen_o = {1'b0, segment_beats} - 8'd1;
+    assign m_axi_awsize_o = 3'd6;
     assign m_axi_awburst_o = 2'b01;
 
-    assign aw_handshake    = m_axi_awvalid_o && m_axi_awready_i;
+    assign segment_dtcm_line = dtcm_row_base_q + {7'b0, block_offset_q};
+    // 行内块偏移：换行时归零，最后一行结束时保持原值。
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            block_offset_q <= '0;
+        end else if (cmd_fire) begin
+            block_offset_q <= '0;
+        end else if (aw_fire) begin
+            if (!segment_row_last) begin
+                block_offset_q <= block_offset_q + {1'b0, segment_beats};
+            end else if (rows_left_q != 10'd1) begin
+                block_offset_q <= '0;
+            end
+        end
+    end
 
+    // 剩余逻辑行数：行尾 AW 握手后递减，最后一行结束时保持原值。
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rows_left_q <= '0;
+        end else if (cmd_fire) begin
+            rows_left_q <= store_rows_i;
+        end else if (aw_fire && segment_row_last && rows_left_q != 10'd1) begin
+            rows_left_q <= rows_left_q - 10'd1;
+        end
+    end
+
+    // AW 被接收才登记上下文，不能因地址暂时出现在总线上就提前读取源数据。
+    assign aw_ctx_data_in = {segment_dtcm_line, segment_beats};
     fifo #(
         .DATA_WIDTH (AW_CTX_DATA_W),
         .DEPTH      (WRITE_OUTSTANDING_DEPTH)
     ) u_store_aw_context_fifo (
         .clk        (clk),
         .rst_n      (rst_n),
-        .wr_en_i    (aw_handshake),
+        .wr_en_i    (aw_fire),
         .wr_data_i  (aw_ctx_data_in),
         .full_o     (aw_ctx_full),
         .rd_en_i    (aw_ctx_pop),
         .rd_data_o  (aw_ctx_data_out),
         .empty_o    (aw_ctx_empty)
     );
-    assign { aw_ctx_addr, aw_ctx_len, aw_ctx_reg, aw_ctx_source_sel, aw_ctx_matrix_row,
-        aw_ctx_beat_offset, aw_ctx_row_bytes, aw_ctx_command_last} = aw_ctx_data_out;
+    assign aw_ctx_pop = (!dtcm_active_q || dtcm_burst_done) &&
+        !aw_ctx_empty && !w_ctx_full;
+    assign {aw_ctx_dtcm_line, aw_ctx_beats} = aw_ctx_data_out;
 
-    // 最后一个读请求发出时即可接续下一段，不等待当前段 WLAST。
-    assign aw_ctx_pop = (!read_active_q || read_burst_done) &&!aw_ctx_empty && !w_ctx_full;
+    // 2) 源数据读取：只有 AW 已握手的 burst 才读取 DTCM。
+    // 预留达到两个 beat 时停发读请求；这里未使用同拍 W 出队的空间旁路。
+    assign dtcm_read_valid_o = dtcm_active_q &&
+        (read_reserved_q < READ_COUNT_W'(DATA_FIFO_DEPTH));
+    assign dtcm_read_addr_o = dtcm_line_q;
+    assign dtcm_read_fire = dtcm_read_valid_o && dtcm_read_ready_i;
+    // 最后一个读请求握手即可切换下一 burst，不必等待其数据返回或 WLAST。
+    assign dtcm_burst_done = dtcm_read_fire && (dtcm_beats_left_q == 7'd1);
 
-    // 全局 beat 地址只在请求侧维护，切换时保存新段的寄存器及行信息。
+
+    // 装载下一 burst 优先于旧 burst 的尾请求推进，支持尾请求握手当拍切换上下文。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            read_reg_q        <= '0;
-            read_row_q        <= '0;
-            read_source_sel_q <= '0;
-            read_last_beat_q  <= '0;
+            dtcm_active_q <= 1'b0;
         end else if (aw_ctx_pop) begin
-            read_reg_q        <= aw_ctx_reg;
-            read_row_q        <= aw_ctx_matrix_row;
-            read_source_sel_q <= aw_ctx_source_sel;
-            read_last_beat_q  <= {1'b0, aw_ctx_beat_offset} + {1'b0, aw_ctx_len};
+            dtcm_active_q <= 1'b1;
+        end else if (dtcm_burst_done) begin
+            dtcm_active_q <= 1'b0;
         end
     end
 
-    assign read_burst_done = matrix_rd_en_o && ({1'b0, read_issue_beat_q} == read_last_beat_q);
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            read_issue_beat_q <= '0;
+            dtcm_line_q <= '0;
+            dtcm_beats_left_q <= '0;
         end else if (aw_ctx_pop) begin
-            read_issue_beat_q <= aw_ctx_beat_offset;
-        end else if (matrix_rd_en_o && !read_burst_done) begin
-            read_issue_beat_q <= read_issue_beat_q + 1'b1;
+            dtcm_line_q <= aw_ctx_dtcm_line;
+            dtcm_beats_left_q <= aw_ctx_beats;
+        end else if (dtcm_read_fire && dtcm_beats_left_q != 7'd1) begin
+            dtcm_line_q <= dtcm_line_q + 15'd1;
+            dtcm_beats_left_q <= dtcm_beats_left_q - 7'd1;
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            read_active_q <= 1'b0;
-        end else if (aw_ctx_pop) begin
-            read_active_q <= 1'b1;
-        end else if (read_burst_done) begin
-            read_active_q <= 1'b0;
-        end
-    end
-
-    // 已发出矩阵读请求、但还没有被 AXI W 接收的数据数量，用作反压 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            read_reserved_q <= '0;
-        end else begin
-            case ({matrix_rd_en_o, w_handshake})
-                2'b10: read_reserved_q <= read_reserved_q + 1'b1;
-                2'b01: read_reserved_q <= read_reserved_q - 1'b1;
-                default: ;
-            endcase
-        end
-    end
-
-    /************** sram 数据读出 ****************/
-    assign matrix_rd_en_o = read_active_q && ((read_reserved_q < READ_CAPACITY) || w_handshake);
-    assign matrix_rd_reg_o = read_reg_q;
-    assign matrix_rd_addr_o = read_row_q;
-    assign matrix_rd_nblock_o = read_issue_beat_q[1];
-    assign matrix_rd_half_o = read_issue_beat_q[0];
-    assign matrix_rd_source_sel_o = read_source_sel_q;
-
-    // 输入已经过外部处理和暂存，握手后直接进入数据 FIFO。
-    assign matrix_rd_ready_o = !data_fifo_full;
-    assign data_fifo_push = matrix_rd_valid_i && matrix_rd_ready_o;
-    // 存储 W 通道待发送的数据
+    // 3) 数据缓冲：DTCM 返回无 ready，收到 rvalid 就入队；W 握手才出队。
+    // read_reserved_q 包含已发出但尚未返回的读和 FIFO 中尚未发送的数据，避免返回溢出。
+    assign data_fifo_push = dtcm_rvalid_i;
     fifo #(
         .DATA_WIDTH (AXI_DATA_W),
         .DEPTH      (DATA_FIFO_DEPTH)
@@ -387,15 +326,16 @@ module TMAStore #(
         .clk        (clk),
         .rst_n      (rst_n),
         .wr_en_i    (data_fifo_push),
-        .wr_data_i  (matrix_rd_data_i),
+        .wr_data_i  (dtcm_rdata_i),
         .full_o     (data_fifo_full),
-        .rd_en_i    (w_handshake),
+        .rd_en_i    (w_fire),
         .rd_data_o  (data_fifo_data_out),
         .empty_o    (data_fifo_empty)
     );
 
-    assign w_ctx_data_in = {aw_ctx_addr, aw_ctx_len, aw_ctx_beat_offset,
-                           aw_ctx_row_bytes, aw_ctx_command_last};
+    // 4) W 发送：空闲或当前 WLAST 握手时装载下一 burst 的发送上下文。
+    // 装载源读取上下文时，另存一份 W 上下文；源读取和 W 发送进度彼此独立。
+    assign w_ctx_data_in = aw_ctx_beats;
     fifo #(
         .DATA_WIDTH (W_CTX_DATA_W),
         .DEPTH      (WRITE_OUTSTANDING_DEPTH)
@@ -409,118 +349,92 @@ module TMAStore #(
         .rd_data_o  (w_ctx_data_out),
         .empty_o    (w_ctx_empty)
     );
-
-    // 当前 WLAST 握手的同一时钟沿切换描述，避免 burst 边界的装载空拍。
     assign w_ctx_pop = (!w_active_q || w_burst_done) && !w_ctx_empty;
-    assign {w_addr, w_len, w_beat_offset, w_row_bytes, w_command_last} = w_ctx_data_out;
+    assign w_ctx_beats = w_ctx_data_out;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            w_addr_q         <= '0;
-            w_len_q          <= '0;
-            w_beat_offset_q  <= '0;
-            w_row_bytes_q    <= '0;
-            w_command_last_q <= 1'b0;
-        end else if (w_ctx_pop) begin
-            w_addr_q         <= w_addr;
-            w_len_q          <= w_len;
-            w_beat_offset_q  <= w_beat_offset;
-            w_row_bytes_q    <= w_row_bytes;
-            w_command_last_q <= w_command_last;
-        end
-    end
-    assign w_burst_done = w_handshake && w_last;
-    // W 通道当前是否正在处理一个 burst
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) 
             w_active_q <= 1'b0;
-        else begin
-            if (w_ctx_pop) begin
-                w_active_q <= 1'b1;
-            end else if (w_burst_done) begin
-                w_active_q <= 1'b0;
-            end
-        end
-    end
-    
-    assign w_last = w_beat_q == w_len_q;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            w_beat_q <= '0;
         end else if (w_ctx_pop) begin
-            w_beat_q <= '0;
-        end else if (w_handshake && !w_last) begin
-            w_beat_q <= w_beat_q + 1'b1;
+            w_active_q <= 1'b1;
+        end else if (w_burst_done) begin
+            w_active_q <= 1'b0;
         end
     end
 
-/********************** W 通道 **************************/
-    // 数据按请求顺序返回，W 按独立描述顺序消费，不依赖读侧当前上下文。
-    assign m_axi_wvalid_o = w_active_q && !data_fifo_empty && (!w_last || !resp_fifo_full);
-    assign m_axi_wdata_o  = data_fifo_data_out;
-    assign m_axi_wlast_o  = w_last;
-    assign w_handshake    = m_axi_wvalid_o && m_axi_wready_i;
-
-    assign w_global_beat = {1'b0, w_beat_offset_q} + w_beat_q;
-    always @* begin
-        w_strb = {BYTE_COUNT{1'b1}};
-        if ((w_row_bytes_q[BYTE_LG2-1:0] != 0) &&
-            (w_global_beat == ((w_row_bytes_q - 1'b1) >> BYTE_LG2))) begin
-            w_strb = '0;
-            for (strb_idx = 0; strb_idx < BYTE_COUNT; strb_idx = strb_idx + 1)
-                if (strb_idx < w_row_bytes_q[BYTE_LG2-1:0])
-                    w_strb[strb_idx] = 1'b1;
-        end
-    end
-    assign m_axi_wstrb_o = w_strb;
-
-/********************** B 通道 **************************/
-    // WLAST 握手后登记一个 B 响应上下文；B 可以延迟返回。
-    assign m_axi_bready_o = !resp_fifo_empty;
-    assign b_handshake = m_axi_bvalid_i && m_axi_bready_o;
-
-    // 保存W 数据已经发完、正在等待 B 响应的 burst 信息
-    assign resp_fifo_push = w_burst_done;
-    assign resp_fifo_data_in = {w_addr_q, w_command_last_q};
-    fifo #(
-        .DATA_WIDTH (RESP_DATA_W),
-        .DEPTH      (WRITE_OUTSTANDING_DEPTH)
-    ) u_store_resp_fifo (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .wr_en_i    (resp_fifo_push),
-        .wr_data_i  (resp_fifo_data_in),
-        .full_o     (resp_fifo_full),
-        .rd_en_i    (resp_fifo_pop),
-        .rd_data_o  (resp_fifo_data_out),
-        .empty_o    (resp_fifo_empty)
-    );
-    assign resp_fifo_pop = b_handshake;
-    assign { resp_fifo_addr, resp_fifo_command_last } = resp_fifo_data_out;
-
-    // 非最后 burst 的错误先保存，最后一个 burst 返回时统一输出一次。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            done_fault_q      <= 1'b0;
-            done_fault_addr_q <= '0;
-        end else if (resp_fifo_pop) begin
-            if (resp_fifo_command_last) begin
-                done_fault_q <= 1'b0;
-            end else if (m_axi_bresp_i[1] && !done_fault_q) begin
-                done_fault_q      <= 1'b1;
-                done_fault_addr_q <= resp_fifo_addr;
-            end
+            w_burst_beats_q <= '0;
+        end else if (w_ctx_pop) begin
+            w_burst_beats_q <= w_ctx_beats;
         end
     end
 
-    // 同一命令的最后一个 B 握手后，才报告整条命令完成。
-    assign done_valid_o = resp_fifo_pop && resp_fifo_command_last;
-    assign done_fault_o = done_valid_o && (done_fault_q || m_axi_bresp_i[1]);
-    assign done_rob_age_o    = age_q;
-    assign done_fault_addr_o = done_fault_q ? done_fault_addr_q : resp_fifo_addr;
+    assign w_beat_index_p1 = w_beat_index_q + 7'd1;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            w_beat_index_q <= '0;
+        end else if (w_ctx_pop) begin
+            w_beat_index_q <= '0;
+        end else if (w_fire && !w_burst_done) begin
+            w_beat_index_q <= w_beat_index_p1;
+        end
+    end
 
-    assign busy_o = command_active_q || gen_active_q ||
-                    !aw_ctx_empty || read_active_q || !w_ctx_empty ||
-                    w_active_q || (read_reserved_q != 0) || !data_fifo_empty ||
-                    !resp_fifo_empty;
+    assign w_last = w_beat_index_p1 == w_burst_beats_q;
+    assign w_burst_done = w_fire && w_last;
+    assign m_axi_wvalid_o = w_active_q && !data_fifo_empty;
+    assign m_axi_wdata_o = data_fifo_data_out;
+    // 每拍均为完整 64B，不需要矩阵元素宽度或行尾有效字节数。
+    assign m_axi_wstrb_o = '1;
+    assign m_axi_wlast_o = w_last;
+    assign w_fire = m_axi_wvalid_o && m_axi_wready_i;
+
+    // 5) B 响应：WLAST 握手只表示数据发完，仍需等待 DDR 的 B 响应。
+    // 合法 B 只会在对应 AW 和全部 W 被接收后返回，用 AW-B 计数判断是否有待收响应。
+    assign m_axi_bready_o = (axi_outstanding_q != 0);
+    assign b_fire = m_axi_bvalid_i && m_axi_bready_o;
+
+    // 6) 所有 AW 已发出且仅剩一笔在途时，该 B 握手表示整条命令完成。
+
+    assign done_valid_o = done_valid_q;
+
+
+    assign done_fire = done_valid_q && done_ready_i;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            done_valid_q <= 1'b0;
+        end else if (b_fire && !gen_active_q && (axi_outstanding_q == 1)) begin
+            done_valid_q <= 1'b1;
+        end else if (done_fire) begin
+            done_valid_q <= 1'b0;
+        end
+    end
+
+    // 预留数覆盖已发出的 DTCM 读，直到对应数据被 AXI W 接收。
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            read_reserved_q <= '0;
+        end else begin
+            case ({dtcm_read_fire, w_fire})
+                2'b10: read_reserved_q <= read_reserved_q + 1'b1;
+                2'b01: read_reserved_q <= read_reserved_q - 1'b1;
+                default: ;
+            endcase
+        end
+    end
+
+    // AW 和 B 同拍握手时在途数不变，两个独立事件不能分别覆盖计数寄存器。
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            axi_outstanding_q <= '0;
+        end else begin
+            case ({aw_fire, b_fire})
+                2'b10: axi_outstanding_q <= axi_outstanding_q + 1'b1;
+                2'b01: axi_outstanding_q <= axi_outstanding_q - 1'b1;
+                default: ;
+            endcase
+        end
+    end
 
 endmodule

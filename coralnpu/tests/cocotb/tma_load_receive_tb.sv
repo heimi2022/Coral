@@ -7,7 +7,7 @@ module tma_load_receive_tb;
     logic load_valid = 0, load_ready;
     logic [9:0] rows = 0;
     logic [7:0] blocks = 0;
-    logic done_valid, done_ready = 0, done_fault;
+    logic done_valid, done_ready = 0;
     logic write_valid, write_ready;
     logic [14:0] write_addr;
     logic [511:0] write_data;
@@ -33,7 +33,7 @@ module tma_load_receive_tb;
         .load_ddr_line_i(26'h2000000), .load_ddr_stride_lines_i(26'd64),
         .load_dtcm_line_i(15'h4400), .load_dtcm_stride_lines_i(10'd128),
         .load_rows_i(rows), .load_row_blocks_i(blocks),
-        .done_valid_o(done_valid), .done_ready_i(done_ready), .done_fault_o(done_fault),
+        .done_valid_o(done_valid), .done_ready_i(done_ready),
         .dtcm_write_valid_o(write_valid), .dtcm_write_ready_i(write_ready),
         .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(write_data),
         .m_axi_arvalid_o(arvalid), .m_axi_arready_i(1'b1), .m_axi_araddr_o(araddr),
@@ -100,8 +100,8 @@ module tma_load_receive_tb;
             if (dut.write_fifo_count_q > 2 ||
                 (dut.write_fifo_push && dut.pending_writes_fifo.full_o))
                 $fatal(1, "FIFO reservation overflow");
-            if (done_valid && (done_fault !== (error_beat >= 0) ||
-                write_count != expected_writes || response_count != total_blocks || head != tail))
+            if (done_valid && (write_count != expected_writes ||
+                response_count != total_blocks || head != tail))
                 $fatal(1, "Premature or incorrect completion");
         end
     end
@@ -128,7 +128,7 @@ module tma_load_receive_tb;
                 @(negedge clk);
                 if (!load_ready || head != tail)
                     $fatal(1, "Previous command has not drained");
-                // 不复位 DUT，单独重置测试参考计数，检查错误状态不会泄漏到下一命令。
+                // 不复位 DUT，单独重置测试参考计数，检查后续命令能正常执行。
                 head = 0;
                 tail = 0;
                 response_beat = 0;
@@ -142,9 +142,8 @@ module tma_load_receive_tb;
             blocks = 8'(nblocks);
             total_blocks = nrows * nblocks;
             error_beat = bad_beat;
-            // 控制器在 burst 尾拍上报聚合错误；此前的块可能已写出，不能回滚。
-            expected_writes = bad_beat < 0 ? total_blocks :
-                ((bad_beat / nblocks) + 1) * nblocks - 1;
+            // RRESP 不参与控制；即使测试改变响应码，所有数据也必须正常写出。
+            expected_writes = total_blocks;
             release_cycle = cycle + stall_cycles;
             hold_last = stall_last;
             force_stall = 0;
@@ -183,11 +182,11 @@ module tma_load_receive_tb;
         start_case(3, 1, 0, 40, 0);
         finish_case();
         start_case(3, 2, 1, 80, 0);
-        // 错误已到达，但背压中的队头写请求必须仍然存在，且不能提前完成。
-        wait (dut.recv_cmd_fault_seen);
+        // 背压期间仍有待写数据，不能提前完成。
+        wait (dut.write_fifo_count_q == 2);
         @(negedge clk);
         if (!write_valid || done_valid || write_count != 0)
-            $fatal(1, "Error cancelled a stalled write");
+            $fatal(1, "Pending write missing under backpressure");
         finish_case();
         start_case(3, 4, 5, 0, 0);
         finish_case();
@@ -202,7 +201,7 @@ module tma_load_receive_tb;
         wait (dut.write_fifo_count_q == 2);
         start_case(1, 8, -1, 0, 0);
         finish_case();
-        $display("PASS: receive FIFO throughput, stalls, error drain, completion and in-flight reset");
+        $display("PASS: receive FIFO throughput, stalls, ignored RRESP, completion and in-flight reset");
         $finish;
     end
 

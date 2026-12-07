@@ -48,7 +48,6 @@ class RetirementBufferIO(p: Parameters) extends Bundle {
     val matrixComplete = Option.when(p.enableMatrix)(Input(Vec(2, Valid(new RobAge(p)))))
     val tmaInstr = Input(Vec(p.instructionLanes, Bool()))
     val tmaComplete = Input(Valid(new TmaCompletion(p)))
-    val tmaFault = Output(Valid(new FaultInfo(p)))
 }
 
 /**
@@ -77,7 +76,6 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         val isMatrix = Bool()
         val isTma = Bool()
         // Preserve direction even in mini ROBs, which omit instruction bits.
-        val tmaStore = Bool()
         // Target storage removed in favor of linkOk check for area optimization
         val linkOk = Bool()
         val isEcall = Bool()
@@ -188,7 +186,6 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
             instr.isVector := vectorValid || vectorStore
             instr.isMatrix := isMatrix
             instr.isTma := isTma
-            instr.tmaStore := finst.inst(7)
             instr.linkOk := linkOk
             instr.isEcall := (finst.inst === 0x73.U)
             instr.isMpause := (finst.inst === 0x08000073.U)
@@ -327,10 +324,6 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
 
     // The TMA entry remains occupied until this completion is accepted.
     val tmaCompleteIndex = io.tmaComplete.bits.robAge.index
-    io.tmaFault.valid := io.tmaComplete.valid && io.tmaComplete.bits.fault
-    io.tmaFault.bits.epc := instructionBuffer(tmaCompleteIndex).addr
-    io.tmaFault.bits.write := instructionBuffer(tmaCompleteIndex).tmaStore
-    io.tmaFault.bits.addr := 0.U // TMA completion deliberately carries no fault address.
 
     for (i <- 0 until bufferSize) {
         val bufferEntry = instructionBuffer(i)

@@ -19,9 +19,8 @@ module tma_load_top_tb #(
     logic [14:0] dtcm_addr;
     logic [511:0] dtcm_wdata, dtcm_rdata = 0;
     logic dtcm_rvalid = 0;
-    logic done_valid, done_ready, done_fault, done_illegal, busy;
+    logic done_valid, done_ready, busy;
     logic [ROB_AGE_W-1:0] done_age;
-    logic [31:0] done_fault_addr;
     logic arvalid, arready, rvalid, rready, rlast;
     logic [31:0] araddr;
     logic [7:0] arlen;
@@ -41,7 +40,7 @@ module tma_load_top_tb #(
     logic stalled = 0, held_write;
     logic [14:0] held_addr;
     logic [511:0] held_data;
-    logic completion_stalled = 0, held_fault;
+    logic completion_stalled = 0;
     logic [ROB_AGE_W-1:0] held_age;
 
     function automatic integer nrows(input integer id);
@@ -84,8 +83,8 @@ module tma_load_top_tb #(
         .dtcm_valid_o(dtcm_valid), .dtcm_ready_i(dtcm_ready), .dtcm_write_o(dtcm_write),
         .dtcm_addr_o(dtcm_addr), .dtcm_wdata_o(dtcm_wdata),
         .dtcm_rvalid_i(dtcm_rvalid), .dtcm_rdata_i(dtcm_rdata), .busy_o(busy),
-        .done_valid_o(done_valid), .done_ready_i(done_ready), .done_fault_o(done_fault),
-        .done_illegal_o(done_illegal), .done_rob_age_o(done_age), .done_fault_addr_o(done_fault_addr),
+        .done_valid_o(done_valid), .done_ready_i(done_ready),
+        .done_rob_age_o(done_age),
         .m_axi_arvalid_o(arvalid), .m_axi_arready_i(arready), .m_axi_araddr_o(araddr),
         .m_axi_arlen_o(arlen), .m_axi_arsize_o(arsize), .m_axi_arburst_o(arburst),
         .m_axi_rvalid_i(rvalid), .m_axi_rready_o(rready), .m_axi_rid_i(1'b0),
@@ -192,23 +191,21 @@ module tma_load_top_tb #(
                     response_beat <= 0;
                 end else response_beat <= response_beat + 1;
             end
-            if (completion_stalled && (!done_valid || done_age !== held_age || done_fault !== held_fault))
+            if (completion_stalled && (!done_valid || done_age !== held_age))
                 $fatal(1, "Completion changed under backpressure");
             completion_stalled <= done_valid && !done_ready;
             if (done_valid) begin
                 id = completed;
-                if (done_age !== age(id) || done_fault !== (id == 2) || done_illegal ||
-                    done_fault_addr != 0 || descriptor_reads[id] != 1 ||
-                    writes[id] != (id == 2 ? 1 : nrows(id) * nblocks(id)) ||
+                if (done_age !== age(id) || descriptor_reads[id] != 1 ||
+                    writes[id] != nrows(id) * nblocks(id) ||
                     returns[id] != nrows(id) * nblocks(id) || ar_rows[id] != nrows(id) || head != tail)
                     $fatal(1, "Incorrect completion command=%0d age=%h", id, done_age);
                 if (!busy || dtcm_valid || arvalid || started != completed + 1)
                     $fatal(1, "Activity or next command during completion hold");
                 held_age <= done_age;
-                held_fault <= done_fault;
                 completion_wait <= completion_wait + 1;
                 if (done_ready) begin
-                    $display("PASS top command=%0d age=%h writes=%0d fault=%b", id, done_age, writes[id], done_fault);
+                    $display("PASS top command=%0d age=%h writes=%0d", id, done_age, writes[id]);
                     completed = completed + 1;
                 end
             end else completion_wait <= 0;
@@ -236,7 +233,7 @@ module tma_load_top_tb #(
         repeat (4) @(negedge clk);
         if (busy || done_valid || dtcm_valid || arvalid || !tma_ready || accepted != COMMANDS)
             $fatal(1, "Engine failed to return idle");
-        $display("PASS: TMA queued Loads, descriptors, 4KB bursts, DTCM conversion, errors and ROB completion");
+        $display("PASS: TMA queued Loads, descriptors, 4KB bursts, DTCM conversion and ROB completion");
         $finish;
     end
     initial begin

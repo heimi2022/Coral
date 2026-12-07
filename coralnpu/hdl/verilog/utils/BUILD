@@ -1,6 +1,6 @@
 filegroup(
     name = "tma_rtl",
-    srcs = ["TMA.sv", "TMALoad.sv", "AxiReadBurstCtrl.sv"],
+    srcs = ["TMA.sv", "TMALoad.sv", "TMAStore.sv", "AxiReadBurstCtrl.sv"],
     visibility = ["//visibility:public"],
 )
 

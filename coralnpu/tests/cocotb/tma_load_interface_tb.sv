@@ -9,7 +9,7 @@ module tma_load_interface_tb;
     logic [14:0] dtcm_line = 15'h402;
     logic [9:0] stride_lines = 10'd8, rows = 10'd2;
     logic [7:0] blocks = 8'd2;
-    logic done_valid, done_ready = 0, done_fault;
+    logic done_valid, done_ready = 0;
     logic write_valid, write_ready = 0;
     logic [14:0] write_addr;
     logic [511:0] write_data;
@@ -30,7 +30,6 @@ module tma_load_interface_tb;
         .load_dtcm_line_i(dtcm_line), .load_dtcm_stride_lines_i(stride_lines),
         .load_rows_i(rows), .load_row_blocks_i(blocks),
         .done_valid_o(done_valid), .done_ready_i(done_ready),
-        .done_fault_o(done_fault),
         .dtcm_write_valid_o(write_valid), .dtcm_write_ready_i(write_ready),
         .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(write_data),
         .m_axi_arvalid_o(arvalid), .m_axi_arready_i(arready), .m_axi_araddr_o(araddr),
@@ -62,7 +61,7 @@ module tma_load_interface_tb;
                     $fatal(1, "DTCM output mismatch at beat %0d", writes);
                 writes <= writes + 1;
             end
-            if (done_valid && (writes != 4 || done_fault))
+            if (done_valid && writes != 4)
                 $fatal(1, "Wrong or premature completion");
         end
     end

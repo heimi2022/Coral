@@ -84,8 +84,8 @@ class SCore(p: Parameters) extends Module {
     val fault_manager = Module(new FaultManager(p))
     val retirement_buffer = Module(new RetirementBuffer(p, mini = !p.useRetirementBuffer))
     val rob_io = retirement_buffer.io
-    // LSU has priority on the shared memory-fault path; TMA holds its completion.
-    io.tma.completion.ready := !io.tma.completion.bits.fault || !lsu.io.fault.valid
+    // TMA 假定 DDR 无错误，完成通知只用于释放 ROB 和访存跟踪项。
+    io.tma.completion.ready := true.B
     rob_io.tmaComplete.valid := io.tma.completion.fire
     rob_io.tmaComplete.bits := io.tma.completion.bits
     rob_io.tmaInstr := VecInit((0 until p.instructionLanes).map(i =>
@@ -128,9 +128,7 @@ class SCore(p: Parameters) extends Module {
         })
     }
     rob_io.fault := fault_manager.io.out
-    rob_io.memoryFaultIndex.valid := lsu.io.faultRobIndex.valid || rob_io.tmaFault.valid
-    rob_io.memoryFaultIndex.bits := Mux(lsu.io.faultRobIndex.valid,
-        lsu.io.faultRobIndex.bits, io.tma.completion.bits.robAge.index)
+    rob_io.memoryFaultIndex := lsu.io.faultRobIndex
     // Store 完成只需物理槽位；完成前 ROB 不会释放或复用该槽位。
     rob_io.storeComplete := lsu.io.storeComplete
 
@@ -246,7 +244,7 @@ class SCore(p: Parameters) extends Module {
         fault_manager.io.in.undef(i).inst := dispatch.io.inst(i).bits.inst
         fault_manager.io.in.jal(i).target := dispatch.io.bruTarget(i)
     }
-    fault_manager.io.in.memory_fault := Mux(lsuMemoryFault.valid, lsuMemoryFault, rob_io.tmaFault)
+    fault_manager.io.in.memory_fault := lsuMemoryFault
     if (p.enableRvv) {
         fault_manager.io.in.rvv_fault.get.valid := io.rvvcore.get.trap.valid
         fault_manager.io.in.rvv_fault.get.bits.mepc := io.rvvcore.get.trap.bits.pc

@@ -4,6 +4,7 @@ DDR/DTCM 的 base 均使用绝对 64B 行号，stride 均使用 64B 为单位的
 每行搬运 row_blocks 个完整 64B 块，两侧 base/stride 均要求 64B 对齐。
 请求侧按 64B 块计数，每行按 4KB 边界拆分；暂不合并相邻逻辑行。
 AXI 返回按完整 64B 块进入两项 FIFO，不再进行字节移位或跨拍拼接。
+DDR 约定无错误，忽略 RRESP；所有返回数据写入 DTCM 后再报告完成。
 */
 
 module TMALoad #(
@@ -30,7 +31,6 @@ module TMALoad #(
     // ------------------------------------------------------------------------
     output logic                     done_valid_o,
     input  logic                     done_ready_i,
-    output logic                     done_fault_o,
 
     // ------------------------------------------------------------------------
     // 只写 DTCM，每次写完整 64B；背压时地址和数据保持。
@@ -74,7 +74,6 @@ module TMALoad #(
     logic [6:0]                    issue_burst_blocks;
 
     logic                          recv_cmd_active;
-    logic                          recv_cmd_fault_seen;
     logic                          recv_cmd_data_done;
     logic [14:0]                   dtcm_row_base_q;
     logic [9:0]                    dtcm_stride_lines_q;
@@ -94,7 +93,6 @@ module TMALoad #(
     logic                          read_beat_valid;
     logic                          read_cmd_last;
     logic [AXI_DATA-1:0]           read_beat_data;
-    logic                          read_burst_done_error;
     logic                          read_receive_ready;
 
     // FIFO 计数只包含已入队的数据；下一拍的 AXI 返回还需要单独预留空间。
@@ -106,10 +104,8 @@ module TMALoad #(
 
     logic                          recv_row_done;
     logic                          recv_last_row;
-    logic                          recv_cmd_error;
 
     logic                          recv_cmd_success_done;
-    logic                          recv_cmd_fault_done;
 
     logic                          m_axi_arlock_unused;
     logic [3:0]                    m_axi_arcache_unused;
@@ -220,9 +216,8 @@ module TMALoad #(
     // -------------------------------------------------------------------------
     
     // 本拍入队/写出后的占用量，决定能否接收下一拍送达 FIFO 的 AXI beat。
-    // 错误后只排空 AXI 响应，不再入队，因此不受 FIFO 空间限制。
     assign read_receive_ready = !read_cmd_last && !recv_cmd_data_done &&
-        (recv_cmd_error || write_fifo_count_next < 2'd2);
+        write_fifo_count_next < 2'd2;
     assign m_axi_ruser_tied = '0;
 
     AxiReadBurstCtrl #(
@@ -245,7 +240,6 @@ module TMALoad #(
         .r_beat_valid_o      ( read_beat_valid        ),
         .r_cmd_last_o        ( read_cmd_last          ),
         .r_beat_data_o       ( read_beat_data         ),
-        .r_burst_done_error_o( read_burst_done_error  ),
         .M_AXI_ARID          ( m_axi_arid_o           ),
         .M_AXI_ARADDR        ( m_axi_araddr_o         ),
         .M_AXI_ARLEN         ( m_axi_arlen_o          ),
@@ -282,7 +276,7 @@ module TMALoad #(
         end else begin
             if (cmd_start) begin
                 recv_cmd_active <= 1'b1;
-            end else if (recv_cmd_success_done || recv_cmd_fault_done) begin
+            end else if (recv_cmd_success_done) begin
                 recv_cmd_active <= 1'b0;
             end
         end
@@ -292,17 +286,6 @@ module TMALoad #(
     // 2) receive / DTCM write 路
     // =========================================================================
     
-    // AXI 整命令读过程是否出现错误。
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            recv_cmd_fault_seen <= 1'b0;
-        end else if (cmd_start) begin
-            recv_cmd_fault_seen <= 1'b0;
-        end else if (read_burst_done_error) begin
-            recv_cmd_fault_seen <= 1'b1;
-        end
-    end
-
     // DTCM 地址仅在写握手后推进；行尾回到下一行起点，其余块地址加一。
     assign recv_block_p1 = recv_block_q + 1'b1;
     assign recv_row_done = dtcm_write_fire && recv_block_p1 == row_blocks_q;
@@ -333,9 +316,8 @@ module TMALoad #(
         end
     end
 
-    assign recv_cmd_error = recv_cmd_fault_seen || read_burst_done_error;
-
-    assign write_fifo_push = recv_cmd_active && read_beat_valid && !recv_cmd_error;
+    // DDR 响应按成功处理，每个返回的数据块都写入 DTCM。
+    assign write_fifo_push = recv_cmd_active && read_beat_valid;
     always @* begin
         case ({write_fifo_push, dtcm_write_fire})
             2'b10: write_fifo_count_next = write_fifo_count_q + 1'b1;
@@ -366,7 +348,7 @@ module TMALoad #(
         .empty_o    (write_fifo_empty)
     );
 
-    // 错误不能撤回已经拉高 valid 的请求；先写完已入队数据，再报告失败。
+    // 已入队的数据保持到 DTCM 写握手完成。
     assign dtcm_write_valid_o = recv_cmd_active && !write_fifo_empty;
     assign dtcm_write_fire = dtcm_write_valid_o && dtcm_write_ready_i;
     assign dtcm_write_addr_o = dtcm_row_base_q + {7'b0, recv_block_q};
@@ -374,12 +356,8 @@ module TMALoad #(
     assign recv_last_row = recv_rows_left_q == 10'd1;
 
     assign recv_cmd_success_done = recv_cmd_active && recv_last_row &&
-                                   recv_row_done && !recv_cmd_error &&
+                                   recv_row_done &&
                                    (recv_cmd_data_done || read_cmd_last);
-
-    // 包括错误在内的全部 R 响应已排空，且没有尚未被 DTCM 接收的写请求。
-    assign recv_cmd_fault_done = recv_cmd_active && recv_cmd_error &&
-                                 recv_cmd_data_done && !read_beat_valid && write_fifo_empty;
 
     // =========================================================================
     // 4) 完成通知
@@ -387,16 +365,10 @@ module TMALoad #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             done_valid_o <= 1'b0;
-            done_fault_o <= 1'b0;
         end else if (recv_cmd_success_done) begin
             done_valid_o <= 1'b1;
-            done_fault_o <= 1'b0;
-        end else if (recv_cmd_fault_done) begin
-            done_valid_o <= 1'b1;
-            done_fault_o <= 1'b1;
         end else if (done_valid_o && done_ready_i) begin
             done_valid_o <= 1'b0;
-            done_fault_o <= 1'b0;
         end
     end
 

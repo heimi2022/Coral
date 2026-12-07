@@ -87,7 +87,6 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
         dut.io.tma.completion.valid.poke(false.B)
         dut.io.tma.completion.bits.robAge.index.poke(0.U)
         dut.io.tma.completion.bits.robAge.position.poke(false.B)
-        dut.io.tma.completion.bits.fault.poke(false.B)
         dut.clock.step(30)
         dut.io.retiredTma.expect(false.B)
         dut.io.retiredFence.expect(false.B)
@@ -135,12 +134,11 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
   }
 
   for (store <- Seq(false, true)) {
-    s"Report TMA access faults with the ROB PC and no fault address, store=$store" in {
+    s"Retire successful TMA completion without a trap, store=$store" in {
       simulate(new Tester(verification = false)) { dut =>
         dut.io.store.poke(store.B)
         dut.io.tma.command.ready.poke(true.B)
         dut.io.tma.completion.valid.poke(false.B)
-        dut.io.tma.completion.bits.fault.poke(false.B)
         dut.io.tma.completion.bits.robAge.index.poke(0.U)
         dut.io.tma.completion.bits.robAge.position.poke(false.B)
         var index = BigInt(0)
@@ -158,20 +156,18 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
         assert(seen)
         dut.io.tma.completion.bits.robAge.index.poke(index.U)
         dut.io.tma.completion.bits.robAge.position.poke(position.B)
-        dut.io.tma.completion.bits.fault.poke(true.B)
         dut.io.tma.completion.valid.poke(true.B)
         dut.io.tma.completion.ready.expect(true.B)
+        var tmaRetired = dut.io.retiredTma.peek().litToBoolean
         var trapRetired = dut.io.retiredTrap.peek().litToBoolean
         dut.clock.step()
         dut.io.tma.completion.valid.poke(false.B)
         for (_ <- 0 until 12) {
+          tmaRetired ||= dut.io.retiredTma.peek().litToBoolean
           trapRetired ||= dut.io.retiredTrap.peek().litToBoolean
           dut.clock.step()
         }
-        assert(trapRetired)
-        dut.io.mepc.expect(0x110.U)
-        dut.io.mcause.expect((if (store) 7 else 5).U)
-        dut.io.mtval.expect(0.U)
+        assert(tmaRetired && !trapRetired)
       }
     }
   }

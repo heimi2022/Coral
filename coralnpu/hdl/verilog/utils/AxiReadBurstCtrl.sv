@@ -29,11 +29,10 @@ module AxiReadBurstCtrl #(
     input  logic                          r_receive_ready_i,
     output logic                          r_req_busy_o, // 不能接收新请求，不等同于仍有请求在途。
     output logic                          r_burst_busy_o, // 有待发或待返回请求，不包含返回寄存器。
-    // 返回无 ready：valid 有效时上层必须接收；两个尾拍状态与返回数据对齐。
+    // 返回无 ready：valid 有效时上层必须接收；命令尾标志与返回数据对齐。
     output logic                          r_beat_valid_o,
     output logic [AXI_DATA_WIDTH-1:0]     r_beat_data_o,
     output logic                          r_cmd_last_o,
-    output logic                          r_burst_done_error_o,
 
     // AXI 读地址通道：一次 AR 握手提交一个 burst。
     output logic [AXI_ID_WIDTH-1:0]       M_AXI_ARID,
@@ -72,7 +71,6 @@ module AxiReadBurstCtrl #(
     logic last_request_seen_q;
     logic command_last_fire;
     logic r_fire, r_last_fire;
-    logic resp_error_seen, read_resp_error;
 
     // req_accept 是接收上层请求，ar_fire 是外部 AXI 接收请求，两者不是同一次握手。
     // 请求寄存器为空或旧请求本拍发出，并且仍有在途名额时，才允许接收新请求。
@@ -147,18 +145,7 @@ module AxiReadBurstCtrl #(
     assign r_last_fire = r_fire && M_AXI_RLAST;
     assign r_burst_busy_o = ar_issue_valid || !outstanding_empty;
 
-    // RRESP[1] 覆盖 SLVERR/DECERR，只记录实际握手的响应。
-    // 错误在当前 burst 内保持，到尾拍汇总输出后清除，不负责取消后续请求。
-    assign read_resp_error = r_fire && M_AXI_RRESP[1];
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n)
-            resp_error_seen <= 1'b0;
-        else if (r_last_fire)
-            resp_error_seen <= 1'b0;
-        else if (read_resp_error)
-            resp_error_seen <= 1'b1;
-    end
-
+    // 系统约定 DDR 不返回错误；RRESP 保留为 AXI 接口字段，不参与控制。
     // 数据寄存一拍，不做字节选择或拼接；无握手时保留旧数据，由 valid 指示有效性。
     always @(posedge clk) begin
         if (r_fire)
@@ -166,16 +153,13 @@ module AxiReadBurstCtrl #(
     end
 
     // 尾标志是事件脉冲，不是整条搬运的完成通知；DTCM 是否写完由 TMALoad 判断。
-    // 错误同时考虑此前记录和当前尾拍；非阻塞赋值保证清零前的记录参与汇总。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             r_beat_valid_o <= 1'b0;
             r_cmd_last_o <= 1'b0;
-            r_burst_done_error_o <= 1'b0;
         end else begin
             r_beat_valid_o <= r_fire;
             r_cmd_last_o <= command_last_fire;
-            r_burst_done_error_o <= r_last_fire && (resp_error_seen || read_resp_error);
         end
     end
 

@@ -134,8 +134,8 @@ class MatrixScoreboardSpec extends AnyFreeSpec with ChiselSim {
       dut.io.allowed(0).expect(false.B)
       complete(dut, 0)
       dut.io.allowed(0).expect(true.B)
-      allocate(dut, memory(2, 4), 3)
-      query(dut, memory(2, 4), 3, 1)
+      allocate(dut, memory(2, 4, store = true), 3)
+      query(dut, memory(2, 4, store = true), 3, 1)
       dut.io.allowed(1).expect(false.B)
       dut.io.allowed(0).expect(true.B)
     }
