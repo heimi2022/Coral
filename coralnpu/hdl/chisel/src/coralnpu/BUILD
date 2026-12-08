@@ -212,6 +212,7 @@ chisel_library(
     ],
     resources = [
         "//hdl/verilog/matrix:matrix_rtl",
+        "//hdl/verilog/sram/transpose:rtl",
     ],
     deps = [
         ":coralnpu_base",
@@ -319,6 +320,7 @@ chisel_test(
     size = "large",
     srcs = [
         "scalar/MemoryIssueUnitTest.scala",
+        "scalar/MatrixMemoryOrderRangeTest.scala",
         "scalar/TmaMemoryOrderRangeTest.scala",
         "scalar/VectorMemoryOrderRangeTest.scala",
     ],

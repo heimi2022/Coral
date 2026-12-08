@@ -82,6 +82,10 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     "FPPA.sv", "accumulaters.sv", "fp32_add.sv", "DW01_add.sv",
     "sram_sp_2x32B.sv", "sram_sp_32x32B.sv", "sram_sp_64x1B.sv"
   ).foreach(name => addResource(s"hdl/verilog/matrix/$name"))
+  Seq(
+    "transpose_64_4B.v", "transpose_64_4B_sim.sv",
+    "transpose_64_64B.sv", "transpose_buffer.sv"
+  ).foreach(name => addResource(s"hdl/verilog/sram/transpose/$name"))
 }
 
 class MatrixCoreWrapper(p: Parameters) extends Module {

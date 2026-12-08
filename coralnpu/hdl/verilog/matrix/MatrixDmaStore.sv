@@ -41,9 +41,9 @@ module MatrixDmaStore #(
     output logic [511:0]             dtcm_write_data_o,
     output logic [63:0]              dtcm_write_mask_o
 );
-    // 行长最多用 10 位表示；C SRAM 每次读写 64B，读回及待写通路共预留 3 个块。
+    // 行长最多用 10 位表示；C SRAM 每次读写 64B。
     localparam int ROW_BYTES_W = 10;
-    localparam int READ_CAPACITY = 3;
+    localparam int READ_CAPACITY = 4;
     localparam int READ_COUNT_W = $clog2(READ_CAPACITY + 1);
     localparam int CMD_W = ROB_AGE_W + REG_IDX + 2 + 15 + 10 + 8 + ROW_BYTES_W;
     localparam int META_W = 14 + 64 + 1;
@@ -88,8 +88,9 @@ module MatrixDmaStore #(
     logic [63:0] meta_mask;
     logic meta_command_last;
 
-    logic [511:0] write_fifo_data_in, write_fifo_data_out;
-    logic write_fifo_full, write_fifo_empty, write_fifo_push, write_fifo_pop;
+    logic [511:0] write_fifo_data;
+    logic write_fifo_ready, write_fifo_valid;
+    logic fifo_mode;
 
     integer byte_idx;
 
@@ -223,7 +224,9 @@ module MatrixDmaStore #(
         end
     end
 
-    // C SRAM 读无反压，预留数覆盖格式转换级和 2 项待写 FIFO，避免返回数据无处存放。
+    // 四个额度覆盖 C SRAM 返回、格式转换、待读块及待写响应。
+    // 转换级已有数据且 C 返回有效时，待写 FIFO 最多两块。
+    // 此时至多一块尚未读出，同拍读写会选不同 SRAM 组。
     assign matrix_rd_en_o = active && !requests_done && !meta_fifo_full &&
                             (read_reserved_q < READ_CAPACITY || write_fire);
     assign matrix_rd_reg_o = reg_q;
@@ -234,7 +237,7 @@ module MatrixDmaStore #(
 
 
     // 元数据随 C 读请求入队，保留到 DTCM 写握手，与数据 FIFO 按顺序同步出队。
-    // 多留一项，避免三块在途时 FIFO 满标志阻止写出当拍补发下一次读取。
+    // 多留一项，允许四块在途时在写出当拍补发下一次读取。
     assign meta_fifo_data_in = {request_line_addr, request_mask, request_command_last};
     assign meta_fifo_push = read_fire;
 
@@ -254,31 +257,37 @@ module MatrixDmaStore #(
     assign meta_fifo_pop = write_fire;
     assign {meta_addr, meta_mask, meta_command_last} = meta_fifo_data_out;
 
-    assign matrix_rd_ready_o = !write_fifo_full && !meta_fifo_empty;
-    assign write_fifo_push = matrix_rd_valid_i && matrix_rd_ready_o;
-    assign write_fifo_data_in = matrix_rd_data_i;
+    // ST_CT command dispatch/scheduling is added next; keep the existing ST_C path selected.
+    assign fifo_mode = 1'b1;
 
-    // 只缓存返回的 64B 数据，不重复存储地址、掩码和命令结束标志。
-    fifo #(
-        .DATA_WIDTH (512                ),
-        .DEPTH      (2                  )
-    ) pending_writes_fifo (
-        .clk        (clk                ),
-        .rst_n      (rst_n              ),
-        .wr_en_i    (write_fifo_push    ),
-        .wr_data_i  (write_fifo_data_in ),
-        .full_o     (write_fifo_full    ),
-        .rd_en_i    (write_fifo_pop     ),
-        .rd_data_o  (write_fifo_data_out),
-        .empty_o    (write_fifo_empty   )
+    assign matrix_rd_ready_o = fifo_mode ?
+                                (write_fifo_ready && !meta_fifo_empty) : 1'b1;
+
+    transpose_buffer transpose_buffer (
+        .clock                 (clk),
+        .rst_n                 (rst_n),
+        .fifo_mode_i           (fifo_mode),
+        .fill_row_i            (read_row_q),
+        .drain_column_i        (4'b0),
+        .drain_row_block_i     (2'b0),
+        .fifo_push_valid_i     (fifo_mode && matrix_rd_valid_i && !meta_fifo_empty),
+        .fifo_push_ready_o     (write_fifo_ready),
+        .write_valid_i         (!fifo_mode && matrix_rd_valid_i && !meta_fifo_empty),
+        .write_buffer_i        (1'b0),
+        .write_data_i          (matrix_rd_data_i),
+        .read_valid_i          (!fifo_mode && !meta_fifo_empty),
+        .read_ready_o          (),
+        .read_buffer_i         (1'b0),
+        .read_valid_o          (write_fifo_valid),
+        .read_response_ready_i (!meta_fifo_empty && dtcm_write_ready_i),
+        .read_data_o           (write_fifo_data)
     );
 
-    // 两个队头共同组成写请求；背压时均保持不变，写握手时同时出队。
-    assign dtcm_write_valid_o = !write_fifo_empty && !meta_fifo_empty;
+    // SRAM 响应和元数据队头在背压时保持，DTCM 接收后同时消费。
+    assign dtcm_write_valid_o = write_fifo_valid && !meta_fifo_empty;
     assign dtcm_write_addr_o = meta_addr;
-    assign dtcm_write_data_o = write_fifo_data_out;
+    assign dtcm_write_data_o = write_fifo_data;
     assign dtcm_write_mask_o = meta_mask;
-    assign write_fifo_pop = write_fire;
 
     // 只有命令最后一块真正写入 DTCM 后才报告完成，并返回该命令的 ROB 年龄。
     assign command_complete = write_fire && meta_command_last;
@@ -294,6 +303,6 @@ module MatrixDmaStore #(
     end
 
     assign busy_o = active || !cmd_empty || !meta_fifo_empty ||
-                    !write_fifo_empty || (read_reserved_q != 0) || done_valid_o;
+                    write_fifo_valid || (read_reserved_q != 0) || done_valid_o;
 
 endmodule

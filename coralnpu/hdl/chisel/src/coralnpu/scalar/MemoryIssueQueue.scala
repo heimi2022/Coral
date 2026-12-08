@@ -3,7 +3,7 @@ package coralnpu
 import chisel3._
 import chisel3.util._
 import common._
-import coralnpu.matrix.MatrixMemShape
+import coralnpu.matrix.{MatrixMemOp, MatrixMemShape}
 
 // 标量访存范围：按操作码确定 1/2/4B，范围端点均为包含式。
 object ScalarMemoryOrderRange {
@@ -95,7 +95,11 @@ object MatrixMemoryOrderRange {
         val addressBits = MemoryOrderTracker.AddressBits
         val shapeBits = (new MatrixMemShape).getWidth
         val shape = entry.payload(shapeBits - 1, 0).asTypeOf(new MatrixMemShape)
-        val rows = shape.rows                    // 8 bits
+        // MatrixMemOp values fit in four bits; the shared op field is sized for LSU opcodes.
+        val matrixOp = entry.op(3, 0).asTypeOf(MatrixMemOp())
+        // The entry shape describes the C register as MxN. ST_CT writes the
+        // transposed memory layout, so its memory row count is N.
+        val rows = Mux(matrixOp === MatrixMemOp.ST_CT, shape.cols, shape.rows)
         val stride = entry.data(15, 0)            // 16 bits, unsigned
         val spanProduct = rows * stride          // 24 bits
         val span = spanProduct(addressBits - 1, 0)

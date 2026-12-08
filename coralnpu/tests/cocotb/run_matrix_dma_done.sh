@@ -15,6 +15,7 @@ for standalone_store in 1 0; do
         hdl/verilog/matrix/MatrixDmaStore.sv \
         hdl/verilog/matrix/MatrixReadDataProcess.sv \
         hdl/verilog/matrix/MatrixDma.sv \
+        hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv \
         tests/cocotb/matrix_dma_done_tb.sv
     "${VVP:-vvp}" "$build_dir/test.vvp"
 done

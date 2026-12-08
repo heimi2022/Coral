@@ -13,6 +13,7 @@ for model in compiler verilator; do
         if ! "${IVERILOG:-iverilog}" -g2012 "${defines[@]}" \
             -s matrix_core_dtcm_store_tb "-Pmatrix_core_dtcm_store_tb.DTCM_BASE=20'h$base" \
             -o "$build_dir/test.vvp" hdl/verilog/matrix/*.sv \
+            hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv \
             hdl/verilog/sram/DTCM/DTCM_1024_16B.v \
             hdl/verilog/sram/DTCM/DTCM_1024_16B_sim.sv \
             hdl/verilog/sram/DTCM/DTCM_1024_64B.sv \
