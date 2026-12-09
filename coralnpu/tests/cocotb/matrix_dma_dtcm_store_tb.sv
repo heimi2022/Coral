@@ -31,7 +31,6 @@ module matrix_dma_dtcm_store_tb;
     wire dtcm_write_valid;
     wire [11:0] dtcm_write_addr;
     wire [511:0] dtcm_write_data;
-    wire [63:0] dtcm_write_mask;
     logic dtcm_write_ready = 0;
 
     integer cycle = 0;
@@ -39,11 +38,12 @@ module matrix_dma_dtcm_store_tb;
     integer writes = 0;
     integer completions = 0;
     logic was_stalled = 0;
-    logic [587:0] stalled_payload;
+    logic [523:0] stalled_payload;
 
     MatrixDma dut (
         .clk(clk), .rst_n(rst_n),
         .mem_valid_i(mem_valid), .mem_ready_o(mem_ready), .mem_store_i(mem_store),
+        .mem_transpose_i(1'b0),
         .mem_rob_age_i(rob_age), .mem_reg_i(reg_sel), .mem_ab_scale_sel_i(1'b0),
         .mem_elem_bytes_i(elem_bytes), .mem_base_i(base), .mem_stride_i(stride),
         .mem_rows_i(rows), .mem_cols_i(cols),
@@ -58,8 +58,7 @@ module matrix_dma_dtcm_store_tb;
         .dtcm_read_addr_o(dtcm_read_addr), .dtcm_rvalid_i(dtcm_read_valid_i),
         .dtcm_rdata_i(dtcm_read_data),
         .dtcm_write_valid_o(dtcm_write_valid), .dtcm_write_ready_i(dtcm_write_ready),
-        .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data),
-        .dtcm_write_mask_o(dtcm_write_mask)
+        .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data)
     );
 
     function automatic [511:0] custom_line_pattern(input integer row, input integer beat);
@@ -97,11 +96,11 @@ module matrix_dma_dtcm_store_tb;
             dtcm_write_ready <= (cycle % 5 != 1 && cycle % 7 != 2);
             if (was_stalled) begin
                 if (!dtcm_write_valid ||
-                    {dtcm_write_addr, dtcm_write_mask, dtcm_write_data} !== stalled_payload)
+                    {dtcm_write_addr, dtcm_write_data} !== stalled_payload)
                     $fatal(1, "DTCM write payload changed under backpressure");
             end
             if (dtcm_write_valid && !dtcm_write_ready) begin
-                stalled_payload <= {dtcm_write_addr, dtcm_write_mask, dtcm_write_data};
+                stalled_payload <= {dtcm_write_addr, dtcm_write_data};
                 was_stalled <= 1'b1;
             end else begin
                 was_stalled <= 1'b0;
@@ -116,10 +115,6 @@ module matrix_dma_dtcm_store_tb;
                     $fatal(1, "DTCM data mismatch write=%0d got=%h expected=%h",
                            writes, dtcm_write_data,
                            line_pattern((writes / 4) * 2 + ((writes % 4) / 2), (writes % 4) % 2));
-                if ((writes % 2) == 0 && dtcm_write_mask !== 64'hffff_ffff_ffff_ffff)
-                    $fatal(1, "full-line write mask mismatch write=%0d", writes);
-                if ((writes % 2) == 1 && dtcm_write_mask !== 64'h0000_0000_0000_000f)
-                    $fatal(1, "tail write mask mismatch write=%0d mask=%h", writes, dtcm_write_mask);
                 writes <= writes + 1;
             end
 

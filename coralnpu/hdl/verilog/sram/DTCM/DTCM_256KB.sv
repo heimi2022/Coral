@@ -33,11 +33,10 @@ module DTCM_256KB #(
     output logic        rvalid1,
     output wire [511:0] rdata1,
 
-    // Port 2 writes all four banks, with one mask bit per byte.
+    // Port 2 writes a full 64-byte row across all four banks.
     input  wire         valid2,
     input  wire [11:0]  addr2,
     input  wire [511:0] wdata2,
-    input  wire [63:0]  wmask2,
     output wire         ready2
 );
 
@@ -98,7 +97,7 @@ module DTCM_256KB #(
             assign unit_addr[unit_idx] = grant0_unit[unit_idx] ? addr0[9:0] :
                 grant1_unit[unit_idx] ? addr1[9:0] : addr2[9:0];
             assign unit_wdata[unit_idx] = grant0_unit[unit_idx] ? wdata0 : wdata2;
-            assign unit_wmask[unit_idx] = grant0_unit[unit_idx] ? wmask0 : wmask2;
+            assign unit_wmask[unit_idx] = grant0_unit[unit_idx] ? wmask0 : 64'hFFFF_FFFF_FFFF_FFFF;
 
             DTCM_1024_64B #(
                 .EMA_VALUE  (EMA_VALUE),

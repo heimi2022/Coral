@@ -11,6 +11,7 @@ module MatrixDma #(
     input  logic                     mem_valid_i,
     output logic                     mem_ready_o,
     input  logic                     mem_store_i,
+    input  logic                     mem_transpose_i,
     input  logic [ROB_AGE_W-1:0]     mem_rob_age_i,
     input  logic [2:0]               mem_reg_i,
     input  logic                     mem_ab_scale_sel_i, // 0: AB matrix, 1: AB scale
@@ -51,8 +52,7 @@ module MatrixDma #(
     output logic                     dtcm_write_valid_o,
     input  logic                     dtcm_write_ready_i,
     output logic [13:0]              dtcm_write_addr_o,
-    output logic [511:0]             dtcm_write_data_o,
-    output logic [63:0]              dtcm_write_mask_o
+    output logic [511:0]             dtcm_write_data_o
 
 );
 
@@ -151,6 +151,7 @@ module MatrixDma #(
         .rst_n                  ( rst_n                    ),
         .store_valid_i          ( store_cmd_valid_w        ),
         .store_ready_o          ( store_mem_ready_w        ),
+        .store_transpose_i      ( mem_transpose_i          ),
         .store_rob_age_i        ( mem_rob_age_i            ),
         .store_reg_i            ( mem_reg_i[REG_IDX_W-1:0] ),
         .store_source_sel_i     ( store_cmd_source_sel_w   ),
@@ -175,8 +176,7 @@ module MatrixDma #(
         .dtcm_write_valid_o     ( dtcm_write_valid_o       ),
         .dtcm_write_ready_i     ( dtcm_write_ready_i       ),
         .dtcm_write_addr_o      ( dtcm_write_addr_o        ),
-        .dtcm_write_data_o      ( dtcm_write_data_o        ),
-        .dtcm_write_mask_o      ( dtcm_write_mask_o        )
+        .dtcm_write_data_o      ( dtcm_write_data_o        )
     );
 
 endmodule

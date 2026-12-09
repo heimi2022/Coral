@@ -19,6 +19,31 @@ for shape in '3 3' '19 16' '64 16'; do
     "${VVP:-vvp}" "$build_dir/transpose_map.vvp"
 done
 
+for model in compiler functional; do
+    defines=()
+    if [[ $model == functional ]]; then defines+=(-DVERILATOR); fi
+    printf 'Testing ST_CT fill/readout SRAM model: %s\n' "$model"
+    for shape in '1 1' '1 64' '2 33' '3 3' '16 16' '17 16' '19 17' '63 31' '64 32' '64 64'; do
+        read -r rows cols <<< "$shape"
+        for drain_stall_mode in 0 1 2; do
+            "${IVERILOG:-iverilog}" -g2012 "${defines[@]}" \
+                -s matrix_dma_store_transpose_fill_tb \
+                "-Pmatrix_dma_store_transpose_fill_tb.ROWS=$rows" \
+                "-Pmatrix_dma_store_transpose_fill_tb.COLS=$cols" \
+                "-Pmatrix_dma_store_transpose_fill_tb.STALL_MODE=$drain_stall_mode" \
+                -o "$build_dir/transpose_fill.vvp" \
+                hdl/verilog/matrix/fifo.sv \
+                hdl/verilog/matrix/MatrixDmaLoad.sv \
+                hdl/verilog/matrix/MatrixDmaStore.sv \
+                hdl/verilog/matrix/MatrixReadDataProcess.sv \
+                hdl/verilog/matrix/MatrixDma.sv \
+                "${transpose_rtl[@]}" \
+                tests/cocotb/matrix_dma_store_transpose_fill_tb.sv
+            "${VVP:-vvp}" "$build_dir/transpose_fill.vvp"
+        done
+    done
+done
+
 "${IVERILOG:-iverilog}" -g2012 -s matrix_dma_dtcm_store_tb \
     -o "$build_dir/test.vvp" \
     hdl/verilog/matrix/fifo.sv \

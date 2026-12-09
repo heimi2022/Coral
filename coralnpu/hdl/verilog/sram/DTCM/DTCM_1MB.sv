@@ -27,10 +27,10 @@ module DTCM_1MB #(
     output wire         ready1,
     output logic        rvalid1,
     output wire [511:0] rdata1,
+    // Matrix writes always cover a full 64-byte row.
     input  wire         valid2,
     input  wire [13:0]  addr2,
     input  wire [511:0] wdata2,
-    input  wire [63:0]  wmask2,
     output wire         ready2,
     // TMA 共用读写口，写握手固定覆盖完整 64B，不提供字节掩码。
     input  wire         valid3,
@@ -123,8 +123,7 @@ module DTCM_1MB #(
                       grant2[unit_idx] ? addr2[11:0] : addr3[11:0]),
                 .wdata(grant0[unit_idx] ? wdata0 :
                        grant2[unit_idx] ? wdata2 : wdata3),
-                .wmask(grant0[unit_idx] ? wmask0 :
-                       grant2[unit_idx] ? wmask2 : 64'hFFFF_FFFF_FFFF_FFFF),
+                .wmask(grant0[unit_idx] ? wmask0 : 64'hFFFF_FFFF_FFFF_FFFF),
                 .rdata(unit_rdata[unit_idx])
             );
         end

@@ -38,7 +38,7 @@ module matrix_core_dtcm_load_tb;
         .mem_valid_i(mem_valid), .mem_ready_o(mem_ready), .mem_rob_age_i(age),
         .mem_op_i(op), .mem_reg_i(dest), .mem_elem_width_i(width),
         .mem_base_i(base), .mem_stride_i(stride), .mem_rows_i(rows), .mem_cols_i(cols),
-        .cfg_m_i(32'b0), .cfg_k_i(32'b0), .cfg_n_i(32'b0), .cfg_xmsaten_i(1'b0),
+        .cfg_m_i(32'b0), .cfg_k_i(32'b0), .cfg_n_i(32'b0),
         .busy_o(busy), .done_valid_o(done), .done_is_mem_o(done_mem),
         .done_rob_age_o(done_age),
         .dtcm_read_valid_o(read_valid), .dtcm_read_ready_i(read_ready),
@@ -53,7 +53,7 @@ module matrix_core_dtcm_load_tb;
         .rvalid0(), .rdata0(),
         .valid1(read_valid), .addr1(read_addr), .ready1(read_ready),
         .rvalid1(rvalid), .rdata1(rdata),
-        .valid2(1'b0), .addr2(12'b0), .wdata2(512'b0), .wmask2(64'b0), .ready2()
+        .valid2(1'b0), .addr2(12'b0), .wdata2(512'b0), .ready2()
     );
 
     function automatic [7:0] pattern(input integer byte_addr);

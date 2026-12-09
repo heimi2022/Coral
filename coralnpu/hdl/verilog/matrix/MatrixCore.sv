@@ -20,63 +20,61 @@ module MatrixCore #(
     // 包括 AB/scale 源读取、C 读改写，以及 ZERO 的全部目标寄存器。
     // 矩阵计算命令通道。
     // 计算命令由 pe_ctrl 接收，最多两条在途；依赖由上游 Scoreboard 排除。
-    input  logic         matmul_valid_i,
-    output logic         matmul_ready_o,
-    input  logic [ROB_AGE_W-1:0]  matmul_rob_age_i,
-    input  logic [1:0]   matmul_op_i,
-    input  logic [2:0]   matmul_ms1_i,
-    input  logic [2:0]   matmul_ms2_i,
-    input  logic [2:0]   matmul_md_i,
+    input  logic                    matmul_valid_i,
+    output logic                    matmul_ready_o,
+    input  logic [ROB_AGE_W-1:0]    matmul_rob_age_i,
+    input  logic [1:0]              matmul_op_i,
+    input  logic [2:0]              matmul_ms1_i,
+    input  logic [2:0]              matmul_ms2_i,
+    input  logic [2:0]              matmul_md_i,
 
     // mzero 命令接口。zero_reg_count_i 使用规范定义的数量编码：
     // 000/001/011/111 分别表示清零 1/2/4/8 个矩阵寄存器。
-    input  logic          zero_valid_i,
-    output logic          zero_ready_o,
-    input  logic [ROB_AGE_W-1:0]   zero_rob_age_i,
-    input  logic [2:0]    zero_md_i,
-    input  logic [2:0]    zero_reg_count_i,
+    input  logic                    zero_valid_i,
+    output logic                    zero_ready_o,
+    input  logic [ROB_AGE_W-1:0]    zero_rob_age_i,
+    input  logic [2:0]              zero_md_i,
+    input  logic [2:0]              zero_reg_count_i,
 
     // mem load/store 命令通道
-    input  logic         mem_valid_i,
-    output logic         mem_ready_o,
-    input  logic [ROB_AGE_W-1:0]  mem_rob_age_i,
-    input  logic [3:0]   mem_op_i,
-    input  logic [2:0]   mem_reg_i,
-    input  logic [1:0]   mem_elem_width_i,
-    input  logic [31:0]  mem_base_i,
-    input  logic [31:0]  mem_stride_i,
+    input  logic                    mem_valid_i,
+    output logic                    mem_ready_o,
+    input  logic [ROB_AGE_W-1:0]    mem_rob_age_i,
+    input  logic [3:0]              mem_op_i,
+    input  logic [2:0]              mem_reg_i,
+    input  logic [1:0]              mem_elem_width_i,
+    input  logic [31:0]             mem_base_i,
+    input  logic [31:0]             mem_stride_i,
     // Memory commands carry only their actual two-dimensional shape.
-    input  logic [7:0]   mem_rows_i,
-    input  logic [7:0]   mem_cols_i,
+    input  logic [7:0]              mem_rows_i,
+    input  logic [7:0]              mem_cols_i,
 
     // The MATMUL command's configuration, captured by pe_ctrl on acceptance.
-    input  logic [31:0]  cfg_m_i,
-    input  logic [31:0]  cfg_k_i,
-    input  logic [31:0]  cfg_n_i,
-    input  logic         cfg_xmsaten_i,
+    input  logic [31:0]             cfg_m_i,
+    input  logic [31:0]             cfg_k_i,
+    input  logic [31:0]             cfg_n_i,
 
     // 返回给标量侧的统一状态/完成信号。
-    output logic         busy_o,
-    output logic         done_valid_o,
-    output logic         done_is_mem_o,
-    output logic [ROB_AGE_W-1:0]  done_rob_age_o,
+    output logic                    busy_o,
+    output logic                    done_valid_o,
+    output logic                    done_is_mem_o,
+    output logic [ROB_AGE_W-1:0]    done_rob_age_o,
 
-    output logic         xmsat_set_valid_o,
-    output logic         xmsat_set_bits_o,
+    output logic                    xmsat_set_valid_o,
+    output logic                    xmsat_set_bits_o,
 
     // DTCM 读接口, 用于 Matrix Load
-    output logic         dtcm_read_valid_o,
-    input  logic         dtcm_read_ready_i,
-    output logic [13:0]  dtcm_read_addr_o,
-    input  logic         dtcm_rvalid_i,
-    input  logic [511:0] dtcm_rdata_i,
+    output logic                    dtcm_read_valid_o,
+    input  logic                    dtcm_read_ready_i,
+    output logic [13:0]             dtcm_read_addr_o,
+    input  logic                    dtcm_rvalid_i,
+    input  logic [511:0]            dtcm_rdata_i,
     
     // DTCM 写接口, 用于 Matrix Store
-    output logic         dtcm_write_valid_o,
-    input  logic         dtcm_write_ready_i,
-    output logic [13:0]  dtcm_write_addr_o,
-    output logic [511:0] dtcm_write_data_o,
-    output logic [63:0]  dtcm_write_mask_o
+    output logic                    dtcm_write_valid_o,
+    input  logic                    dtcm_write_ready_i,
+    output logic [13:0]             dtcm_write_addr_o,
+    output logic [511:0]            dtcm_write_data_o
 );
 
     localparam int PE_MAX_ELEM_WIDTH = 8;
@@ -104,9 +102,9 @@ module MatrixCore #(
     logic                           pe_busy_w;
     logic                           pe_ready_w;
     logic                           pe_done_valid_w;
-    logic [ROB_AGE_W-1:0]                    pe_done_rob_age_w;
+    logic [ROB_AGE_W-1:0]           pe_done_rob_age_w;
     logic                           zero_done_pending_q;
-    logic [ROB_AGE_W-1:0]                    zero_rob_age_q;
+    logic [ROB_AGE_W-1:0]           zero_rob_age_q;
     logic                           zero_issue_w;
     logic                           zero_done_grant_w;
     logic [7:0]                     zero_reg_mask_w;
@@ -181,6 +179,7 @@ module MatrixCore #(
     logic         dma_busy_w;
     logic         dma_mem_valid_w;
     logic         dma_mem_store_w;
+    logic         dma_mem_transpose_w;
     logic         dma_mem_ready_w;
     logic         dma_done_valid_w;
     logic [ROB_AGE_W-1:0]  dma_done_rob_age_w;
@@ -224,10 +223,13 @@ module MatrixCore #(
     // 上游解码保证计算命令的操作码、寄存器类别及 M/N/K 尺寸合法。
 
     // 上游保证访存命令的寄存器类别、元素宽度及矩阵尺寸合法。
-    // Only STORE C has a source read adapter; other STORE variants remain disabled.
-    assign dma_mem_valid_w = mem_valid_i && (!mem_dir_w || (mem_op_i == MEM_ST_C));
+    // 普通和转置 STORE C 共用源读取接口，其它 STORE 变体仍未接入。
+    assign dma_mem_valid_w = mem_valid_i &&
+                             (!mem_dir_w || mem_op_i == MEM_ST_C || dma_mem_transpose_w);
     assign dma_mem_store_w = mem_dir_w;
-    assign mem_ready_o = dma_mem_ready_w && (!mem_dir_w || (mem_op_i == MEM_ST_C));
+    assign dma_mem_transpose_w = mem_op_i == MEM_ST_CT;
+    assign mem_ready_o = dma_mem_ready_w &&
+                         (!mem_dir_w || mem_op_i == MEM_ST_C || dma_mem_transpose_w);
 
     // Dispatch supplies the command's actual rows/cols snapshot. Decode only
     // direction, register-file destination and special element/stride rules here.
@@ -368,12 +370,16 @@ module MatrixCore #(
     );
 
     // LOAD 写 AB data/scale；STORE 从 C 寄存器读取并写入 DTCM。
-    MatrixDma #(.ROB_AGE_W(ROB_AGE_W), .DTCM_BASE(DTCM_BASE)) dma (
+    MatrixDma #(
+        .ROB_AGE_W(ROB_AGE_W), 
+        .DTCM_BASE(DTCM_BASE)) 
+    dma (
         .clk                    (clk                    ),
         .rst_n                  (rst_n                  ),
         .mem_valid_i            (dma_mem_valid_w        ),
         .mem_ready_o            (dma_mem_ready_w        ),
         .mem_store_i            (dma_mem_store_w        ),
+        .mem_transpose_i        (dma_mem_transpose_w    ),
         .mem_rob_age_i          (mem_rob_age_i          ),
         .mem_reg_i              (mem_reg_i              ),
         .mem_ab_scale_sel_i     (mem_ab_scale_sel_w     ),
@@ -406,18 +412,17 @@ module MatrixCore #(
         .dtcm_write_valid_o     (dtcm_write_valid_o     ),
         .dtcm_write_ready_i     (dtcm_write_ready_i     ),
         .dtcm_write_addr_o      (dtcm_write_addr_o      ),
-        .dtcm_write_data_o      (dtcm_write_data_o      ),
-        .dtcm_write_mask_o      (dtcm_write_mask_o      )
+        .dtcm_write_data_o      (dtcm_write_data_o      )
     );
 
     // Coral 的 mmacc.w.b 使用 int8 A/B 和 32-bit C。pe_ctrl 负责 K 分块、
     // 权重 ping/pong、脉动阵列推进以及逐行 C 写回。
     pe_ctrl #(
-        .ROB_AGE_W ( ROB_AGE_W ),
+        .ROB_AGE_W      ( ROB_AGE_W         ),
         .MAX_ELEM_WIDTH ( PE_MAX_ELEM_WIDTH ),
-        .ACC_WIDTH  ( PE_ACC_WIDTH  ),
-        .TILE_COLS  ( PE_TILE_COLS  ),
-        .TILE_ROWS  ( PE_TILE_ROWS  )
+        .ACC_WIDTH      ( PE_ACC_WIDTH      ),
+        .TILE_COLS      ( PE_TILE_COLS      ),
+        .TILE_ROWS      ( PE_TILE_ROWS      )
     ) u_pe_ctrl (
         .clk                    ( clk                           ),
         .rst_n                  ( rst_n                         ),

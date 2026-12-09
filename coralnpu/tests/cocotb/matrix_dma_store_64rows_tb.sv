@@ -8,10 +8,10 @@ module matrix_dma_store_64rows_tb;
     wire [6:0] done_age;
     wire [5:0] read_row;
     wire [11:0] write_addr;
-    wire [63:0] write_mask;
     integer reads = 0, writes = 0, completions = 0;
 
     MatrixDmaStore dut (
+        .store_transpose_i(1'b0),
         .clk(clk), .rst_n(rst_n),
         .store_valid_i(valid), .store_ready_o(ready), .store_rob_age_i(7'd35),
         .store_reg_i(2'd0), .store_source_sel_i(2'd2), .store_elem_bytes_i(2'd2),
@@ -23,7 +23,7 @@ module matrix_dma_store_64rows_tb;
         .matrix_rd_valid_i(read_valid), .matrix_rd_data_i(512'b0),
         .matrix_rd_ready_o(read_ready),
         .dtcm_write_valid_o(write_valid), .dtcm_write_ready_i(1'b1),
-        .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(), .dtcm_write_mask_o(write_mask)
+        .dtcm_write_addr_o(write_addr), .dtcm_write_data_o()
     );
 
     always @(posedge clk) begin
@@ -39,7 +39,7 @@ module matrix_dma_store_64rows_tb;
                 reads <= reads + 1;
             end
             if (write_valid) begin
-                if (writes >= 64 || write_addr !== writes || write_mask !== {64{1'b1}})
+                if (writes >= 64 || write_addr !== writes)
                     $fatal(1, "Unexpected DTCM write addr=%0d writes=%0d", write_addr, writes);
                 writes <= writes + 1;
             end

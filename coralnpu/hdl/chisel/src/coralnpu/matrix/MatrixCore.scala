@@ -42,7 +42,6 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     val cfg_m_i = Input(UInt(32.W))
     val cfg_k_i = Input(UInt(32.W))
     val cfg_n_i = Input(UInt(32.W))
-    val cfg_xmsaten_i = Input(Bool())
 
     val busy_o = Output(Bool())
     val done_valid_o = Output(Bool())
@@ -61,7 +60,6 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
     val dtcm_write_ready_i = Input(Bool())
     val dtcm_write_addr_o = Output(UInt(14.W))
     val dtcm_write_data_o = Output(UInt(512.W))
-    val dtcm_write_mask_o = Output(UInt(64.W))
 
   })
 
@@ -127,7 +125,6 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   matrixCore.io.cfg_m_i := io.core.cmd.bits.tile.m
   matrixCore.io.cfg_k_i := io.core.cmd.bits.tile.k
   matrixCore.io.cfg_n_i := io.core.cmd.bits.tile.n
-  matrixCore.io.cfg_xmsaten_i := io.core.csr.xmsaten
 
   io.core.status.busy := matrixCore.io.busy_o
   io.core.status.done := matrixCore.io.done_valid_o
@@ -147,6 +144,5 @@ class MatrixCoreWrapper(p: Parameters) extends Module {
   io.dtcm.write.valid := matrixCore.io.dtcm_write_valid_o
   io.dtcm.write.bits.addr := matrixCore.io.dtcm_write_addr_o
   io.dtcm.write.bits.data := matrixCore.io.dtcm_write_data_o
-  io.dtcm.write.bits.mask := matrixCore.io.dtcm_write_mask_o
   matrixCore.io.dtcm_write_ready_i := io.dtcm.write.ready
 }

@@ -17,7 +17,6 @@ module dtcm_320kb_tb;
     logic valid2 = 1'b0;
     logic [11:0] addr2 = '0;
     logic [511:0] wdata2 = '0;
-    logic [63:0] wmask2 = '0;
     wire ready2;
 
     logic [511:0] reference_data [0:5119];
@@ -76,9 +75,7 @@ module dtcm_320kb_tb;
                     reference_data[addr0][b*8 +: 8] = wdata0[b*8 +: 8];
         end
         if (accepted2) begin
-            for (integer b = 0; b < 64; b++)
-                if (wmask2[b])
-                    reference_data[addr2][b*8 +: 8] = wdata2[b*8 +: 8];
+            reference_data[addr2] = wdata2;
         end
         grants1 += int'(accepted1);
         grants2 += int'(accepted2);
@@ -174,7 +171,6 @@ module dtcm_320kb_tb;
             valid2 = 1'b1;
             // Different units: all three requests must be accepted every cycle.
             addr2 = {addr1[11:10] + 2'd1, 10'(next_random())};
-            wmask2 = {next_random(), next_random()};
             wdata2 = ~pattern(i);
             check_cycle();
         end
@@ -188,7 +184,6 @@ module dtcm_320kb_tb;
         addr0 = 13'd5119;
         addr1 = 12'd73;
         addr2 = 12'd73;
-        wmask2 = '1;
         wdata2 = pattern(73);
         repeat (20) check_cycle();
         if (grants1 != 10 || grants2 != 10)

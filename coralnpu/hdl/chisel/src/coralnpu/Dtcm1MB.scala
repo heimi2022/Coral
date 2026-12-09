@@ -40,7 +40,6 @@ class Dtcm1MBBlackBox extends BlackBox with HasBlackBoxResource {
     val valid2 = Input(Bool())
     val addr2 = Input(UInt(14.W))
     val wdata2 = Input(UInt(512.W))
-    val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
     val valid3 = Input(Bool())
     val write3 = Input(Bool())
@@ -82,11 +81,10 @@ class Dtcm1MB extends Module {
     val ready1 = Output(Bool())
     val rvalid1 = Output(Bool())
     val rdata1 = Output(UInt(512.W))
-    // Matrix write port: all banks enabled, with per-byte write masks.
+    // Matrix write port: always writes a full 64-byte row across all banks.
     val valid2 = Input(Bool())
     val addr2 = Input(UInt(14.W))
     val wdata2 = Input(UInt(512.W))
-    val wmask2 = Input(UInt(64.W))
     val ready2 = Output(Bool())
     // One full-row 64-byte read/write port for TMA, including the scalar-only region.
     val tma = new DtcmTmaIO
@@ -111,7 +109,6 @@ class Dtcm1MB extends Module {
   sram.io.valid2 := io.valid2
   sram.io.addr2 := io.addr2
   sram.io.wdata2 := io.wdata2
-  sram.io.wmask2 := io.wmask2
   io.ready2 := sram.io.ready2
   sram.io.valid3 := io.tma.request.valid
   sram.io.write3 := io.tma.request.bits.write

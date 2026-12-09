@@ -18,13 +18,12 @@ module matrix_dma_store_throughput_tb #(
     wire write_valid;
     wire [13:0] write_addr;
     wire [511:0] write_data;
-    wire [63:0] write_mask;
     wire write_ready;
     integer cycle = 0, reads = 0, writes = 0;
     integer start_cycle = -1, first_write = -1, last_write = -1;
     integer held_cycles = 0;
     logic stalled = 0;
-    logic [589:0] held_payload;
+    logic [525:0] held_payload;
 
     // Exercise both periodic contention and a long pause after writes begin.
     assign write_ready = STALL_MODE == 0 ? 1'b1 :
@@ -34,6 +33,7 @@ module matrix_dma_store_throughput_tb #(
     MatrixDma dut (
         .clk(clk), .rst_n(rst_n),
         .mem_valid_i(valid), .mem_ready_o(ready), .mem_store_i(1'b1),
+        .mem_transpose_i(1'b0),
         .mem_rob_age_i(7'd35), .mem_reg_i(3'd4), .mem_ab_scale_sel_i(1'b0),
         .mem_elem_bytes_i(2'd2), .mem_base_i(32'h0001_0000),
         .mem_stride_i(32'd256), .mem_rows_i(8'd64), .mem_cols_i(8'd64),
@@ -47,8 +47,7 @@ module matrix_dma_store_throughput_tb #(
         .dtcm_read_valid_o(), .dtcm_read_ready_i(1'b0), .dtcm_read_addr_o(),
         .dtcm_rvalid_i(1'b0), .dtcm_rdata_i(512'b0),
         .dtcm_write_valid_o(write_valid), .dtcm_write_ready_i(write_ready),
-        .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(write_data),
-        .dtcm_write_mask_o(write_mask)
+        .dtcm_write_addr_o(write_addr), .dtcm_write_data_o(write_data)
     );
 
     function automatic [511:0] pattern(input integer block_index, input bit ieee);
@@ -78,22 +77,21 @@ module matrix_dma_store_throughput_tb #(
                 read_data <= pattern(reads, 1'b0);
                 reads <= reads + 1;
             end
-            if (dut.u_matrix_dma_store.read_reserved_q > 4)
+            if (dut.u_matrix_dma_store.st_read_reserved_q > 4)
                 $fatal(1, "Store exceeded four outstanding blocks");
             if (read_valid && !dut.u_store_read_data_process.in_ready_o)
                 $fatal(1, "Store could not accept a C register response");
             if (stalled && (!write_valid ||
-                {write_addr, write_mask, write_data} !== held_payload))
+                {write_addr, write_data} !== held_payload))
                 $fatal(1, "DTCM request changed under backpressure");
             stalled <= write_valid && !write_ready;
             if (write_valid && !write_ready)
-                held_payload <= {write_addr, write_mask, write_data};
+                held_payload <= {write_addr, write_data};
 
             if (write_valid && write_ready) begin
                 if (writes >= 256 || write_addr !== writes[13:0] ||
-                    write_mask !== {64{1'b1}} ||
                     write_data !== pattern(writes, 1'b1))
-                    $fatal(1, "DTCM address/mask/data mismatch block=%0d", writes);
+                    $fatal(1, "DTCM address/data mismatch block=%0d", writes);
                 if (STALL_MODE == 0 && last_write >= 0 && cycle != last_write + 1)
                     $fatal(1, "Bubble in continuous Store: previous=%0d current=%0d",
                            last_write, cycle);

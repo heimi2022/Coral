@@ -35,7 +35,6 @@ module DTCM_320KB #(
     input  wire         valid2,
     input  wire [11:0]  addr2,
     input  wire [511:0] wdata2,
-    input  wire [63:0]  wmask2,
     output wire         ready2
 );
 
@@ -77,7 +76,6 @@ module DTCM_320KB #(
         .valid2       (valid2),
         .addr2        (addr2),
         .wdata2       (wdata2),
-        .wmask2       (wmask2),
         .ready2       (ready2)
     );
 

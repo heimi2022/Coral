@@ -217,7 +217,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
             dtcm.io.valid2 := matrixDtcm.write.valid
             dtcm.io.addr2 := matrixDtcm.write.bits.addr
             dtcm.io.wdata2 := matrixDtcm.write.bits.data
-            dtcm.io.wmask2 := matrixDtcm.write.bits.mask
             matrixDtcm.write.ready := dtcm.io.ready2
         } else {
             dtcm.io.valid1 := false.B
@@ -225,7 +224,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
             dtcm.io.valid2 := false.B
             dtcm.io.addr2 := 0.U
             dtcm.io.wdata2 := 0.U
-            dtcm.io.wmask2 := 0.U
         }
         dtcm.io.tma <> tma.io.dtcm
         val dtcmArbiter = Module(new FabricArbiter(p, tcmPortCount))

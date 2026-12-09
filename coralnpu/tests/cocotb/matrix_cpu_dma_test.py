@@ -1658,9 +1658,12 @@ async def exercise_matmul(dut, k, repetitions=1, stalled=False, m=3, n=5, c_reg=
 
 
 async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
-    """Two in-flight MMACCs retain independent M/N/K snapshots, without nops."""
+    """Two in-flight MMACCs retain independent M/N/K snapshots, without nops.
+
+    Matrix DMA accesses DTCM directly, so this regression seeds and checks the
+    real DTCM through Core AXI rather than the removed matrix DDR master port.
+    """
     core = CoreMiniAxiInterface(dut)
-    ram = MatrixMemory(dut, stalled)
     stride = 64
     output_stride = 256
     a_addr, b_addr = BASE, BASE + 0x4000
@@ -1676,22 +1679,25 @@ async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
                 b[row][32 * group + lane] = (-1 if (row + group) & 1 else 1) * (5 + row + 2 * lane + group)
     sa = [[126 + (row + group) % 3 for row in range(64)] for group in range(2)]
     sb = [[126 + (col + 2 * group) % 3 for col in range(64)] for group in range(2)]
-    for address, rows in ((a_addr, a), (b_addr, b), (sa_addr, sa), (sb_addr, sb)):
-        for row, values in enumerate(rows):
-            offset = address - BASE + row * stride
-            ram.data[offset:offset + len(values)] = bytes(value & 255 for value in values)
-    expected_memory = bytearray(ram.data)
-    expected_writes = set()
-    for dst, (m, n, k) in zip(destinations, shapes):
+    source_images = {
+        address: bytes(value & 255 for row in rows for value in row)
+        for address, rows in ((a_addr, a), (b_addr, b), (sa_addr, sa), (sb_addr, sb))
+    }
+    output_images = [bytearray([0xA5]) * (64 * output_stride) for _ in destinations]
+    for output_index, (dst, (m, n, k)) in enumerate(zip(destinations, shapes)):
         for row in range(m):
             for col in range(n):
                 value = 0.0
                 for group in range(k // 32):
                     dot = sum(a[row][i] * b[col][i] for i in range(group * 32, group * 32 + 32))
                     value += math.ldexp(dot, sa[group][row] + sb[group][col] - 266)
-                offset = dst - BASE + row * output_stride + col * 4
-                expected_memory[offset:offset + 4] = struct.pack("<f", value)
-                expected_writes.update(range(BASE + offset, BASE + offset + 4))
+                offset = row * output_stride + col * 4
+                output_images[output_index][offset:offset + 4] = struct.pack("<f", value)
+            row_bytes = n * 4
+            written_row_bytes = (row_bytes + 63) & ~63
+            output_row = row * output_stride
+            output_images[output_index][output_row + row_bytes:
+                                        output_row + written_row_bytes] = bytes(written_row_bytes - row_bytes)
 
     words, names = [], {}
 
@@ -1768,13 +1774,16 @@ async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
     await core.init()
     await core.reset()
     cocotb.start_soon(core.clock.start())
-    cocotb.start_soon(ram.run())
+    for address, image in source_images.items():
+        await with_timeout(core.write(address, np.frombuffer(image, dtype=np.uint8).copy()), 100, "us")
+    for dst, image in zip(destinations, output_images):
+        await with_timeout(core.write(dst, np.frombuffer(image, dtype=np.uint8).copy()), 100, "us")
     await with_timeout(core.write(ENTRY, np.array(words, dtype=np.uint32)), 100, "us")
     task = cocotb.start_soon(monitor())
     await with_timeout(core.execute_from(ENTRY), 100, "us")
     await with_timeout(task, 100, "us")
     await ClockCycles(dut.io_aclk, 20)
-    dut._log.info("Shapes=%s stalls=%s dispatch=%s retirement=%s",
+    dut._log.info("Shapes=%s legacy_ddr_stall_requested=%s dispatch=%s retirement=%s",
                   shapes, stalled, dispatched, completed)
     assert dispatched["MMACC 0"] < dispatched["SECOND CFG"] < completed["MMACC 0"]
     assert dispatched["FIRST CFG"] < completed["LAST LOAD"], (
@@ -1783,24 +1792,14 @@ async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
     assert dispatched["MMACC 0"] < dispatched["MMACC 1"] < completed["MMACC 0"], (
         "The second MMACC must issue while the first is still in flight"
     )
-    expected_ar = [(a_addr, 64), (sa_addr, 2), (sb_addr, 2), (b_addr, 64)]
-    expected_aw = [burst for dst, (m, n, _) in zip(destinations, shapes)
-                   for burst in segments(dst, m, n, output_stride)]
-    assert ram.ar == expected_ar and ram.r_finished == expected_ar
-    assert ram.aw == expected_aw and ram.b_finished == expected_aw
-    assert ram.written == expected_writes, "STORE byte mask or shape mismatch"
-    mismatches = []
-    for index, (dst, (m, n, _)) in enumerate(zip(destinations, shapes)):
-        for row in range(m):
-            for col in range(n):
-                offset = dst - BASE + row * output_stride + col * 4
-                got, want = ram.data[offset:offset + 4], expected_memory[offset:offset + 4]
-                if got != want:
-                    mismatches.append(f"C{index}[{row},{col}] got={got.hex()} expected={want.hex()}")
-    assert not mismatches, "Shape snapshot/result mismatch: " + str(mismatches[:20])
-    assert ram.data == expected_memory, "Source/padding/guard memory modified"
-    assert not ram.reads and not ram.writes and not ram.responses
-    assert ram.r_active is None and ram.b_active is None
+    for address, image in source_images.items():
+        actual = (await core.read(address, len(image))).tobytes()
+        assert actual == image, f"Matrix DMA modified DTCM source at {address:#x}"
+    for index, (dst, expected) in enumerate(zip(destinations, output_images)):
+        actual = (await core.read(dst, len(expected))).tobytes()
+        assert actual == bytes(expected), (
+            f"Shape snapshot/result or output padding mismatch for C{index} at {dst:#x}"
+        )
 
 
 @cocotb.test()

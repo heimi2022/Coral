@@ -81,11 +81,10 @@ class MatrixMemExecReq(p: Parameters) extends Bundle {
 class MatrixDtcmWriteReq extends Bundle {
     val addr = UInt(14.W)
     val data = UInt(512.W)
-    val mask = UInt(64.W)
 }
 
-// MatrixCore initiates independent 64-byte reads and writes.
-// Addresses are local DTCM row indices (byte offset [17:6]), not byte addresses.
+// MatrixCore initiates independent full-row 64-byte reads and writes.
+// Addresses are local DTCM row indices (byte offset [19:6]), not byte addresses.
 // Hold requests until fire; each accepted read returns next cycle without backpressure.
 class MatrixDtcmIO extends Bundle {
     val read = Decoupled(UInt(14.W))

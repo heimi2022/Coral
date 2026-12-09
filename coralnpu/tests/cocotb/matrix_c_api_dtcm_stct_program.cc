@@ -1,0 +1,28 @@
+#include "include/coral_matrix.h"
+
+#include <stdint.h>
+
+int main(void) {
+  const uintptr_t a = 0x00040000U;
+  const uintptr_t b = 0x00041000U;
+  const uintptr_t a_scale = 0x00042000U;
+  const uintptr_t b_scale = 0x00042100U;
+  const uintptr_t dst = 0x00043000U;
+  volatile uint32_t *const result = (volatile uint32_t *)0x00044000U;
+
+  coral_msettilemi(3);
+  coral_msettileni(5);
+  coral_msettileki(32);
+  coral_mzero(CORAL_C0);
+
+  coral_mlae8(CORAL_A0, (const void *)a, 64);
+  coral_mlbe8(CORAL_B1, (const void *)b, 64);
+  coral_mlate8(CORAL_A0, (const void *)a_scale, 64);
+  coral_mlbte8(CORAL_B1, (const void *)b_scale, 64);
+  coral_mmacc_w_b(CORAL_C0, CORAL_B1, CORAL_A0);
+
+  // The following scalar load intentionally depends on the transposed store.
+  coral_mscte32(CORAL_C0, (void *)dst, 128);
+  *result = *(volatile const uint32_t *)dst;
+  return 0;
+}

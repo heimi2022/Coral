@@ -7,8 +7,10 @@ trap 'rm -rf -- "$build_dir"' EXIT
 cd "$repo_dir"
 
 for standalone_store in 1 0; do
+  for transpose in 0 1; do
     "${IVERILOG:-iverilog}" -g2012 -s matrix_dma_done_tb \
         "-Pmatrix_dma_done_tb.STANDALONE_STORE=$standalone_store" \
+        "-Pmatrix_dma_done_tb.TRANSPOSE=$transpose" \
         -o "$build_dir/test.vvp" \
         hdl/verilog/matrix/fifo.sv \
         hdl/verilog/matrix/MatrixDmaLoad.sv \
@@ -18,4 +20,5 @@ for standalone_store in 1 0; do
         hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv \
         tests/cocotb/matrix_dma_done_tb.sv
     "${VVP:-vvp}" "$build_dir/test.vvp"
+  done
 done

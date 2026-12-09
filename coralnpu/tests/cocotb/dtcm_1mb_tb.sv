@@ -17,7 +17,6 @@ module dtcm_1mb_tb;
     logic valid2 = 1'b0;
     logic [13:0] addr2 = '0;
     logic [511:0] wdata2 = '0;
-    logic [63:0] wmask2 = '0;
     wire ready2;
     logic valid3 = 1'b0;
     logic write3 = 1'b0;
@@ -111,29 +110,21 @@ module dtcm_1mb_tb;
         valid3 = 1'b0;
     endtask
 
-    // TMA 固定整行写入后，其它端口仍必须保留逐字节写掩码语义。
-    task automatic masked_write(input integer row, input logic matrix_port);
+    // LSU 仍保留逐字节写掩码语义，矩阵和 TMA 则固定整行写入。
+    task automatic masked_write(input integer row);
         logic accepted;
         logic [511:0] data;
         logic [63:0] mask;
         data = ~expected[row];
         mask = 64'h8001_8421_4218_1001;
         @(negedge clock);
-        if (matrix_port) begin
-            bank_enable0 = 4'b0000;
-            valid2 = 1'b1;
-            addr2 = 14'(row);
-            wdata2 = data;
-            wmask2 = mask;
-        end else begin
-            bank_enable0 = 4'hf;
-            write0 = 1'b1;
-            addr0 = 15'(row);
-            wdata0 = data;
-            wmask0 = mask;
-        end
+        bank_enable0 = 4'hf;
+        write0 = 1'b1;
+        addr0 = 15'(row);
+        wdata0 = data;
+        wmask0 = mask;
         do begin
-            #1 accepted = matrix_port ? ready2 : ready0;
+            #1 accepted = ready0;
             @(posedge clock);
         end while (!accepted);
         for (integer byte_idx = 0; byte_idx < 64; byte_idx++) begin
@@ -145,6 +136,25 @@ module dtcm_1mb_tb;
         write0 = 1'b0;
         port0_read(row);
         tma_read(row);
+    endtask
+
+    task automatic matrix_write(input integer row);
+        logic accepted;
+        @(negedge clock);
+        bank_enable0 = 4'b0000;
+        valid2 = 1'b1;
+        addr2 = 14'(row);
+        wdata2 = ~expected[row];
+        do begin
+            #1 accepted = ready2;
+            @(posedge clock);
+        end while (!accepted);
+        expected[row] = wdata2;
+        @(negedge clock);
+        valid2 = 1'b0;
+        port0_read(row);
+        tma_read(row);
+        matrix_read(row);
     endtask
 
     initial begin
@@ -182,9 +192,10 @@ module dtcm_1mb_tb;
         tma_write(8192, ~expected[8192]);
         tma_read(8192);
         port0_read(8192);
-        masked_write(4096, 1'b0);
-        masked_write(16421, 1'b0);
-        masked_write(8192, 1'b1);
+        masked_write(4096);
+        masked_write(16421);
+        for (integer i = 0; i < 4; i++) matrix_write(rows[i]);
+        matrix_write(8192);
 
         // Port 0 and TMA serialize when both target the scalar SRAM.
         begin
@@ -237,11 +248,10 @@ module dtcm_1mb_tb;
         valid2 = 1'b1;
         addr2 = 14'd4096;
         wdata2 = ~expected[4096];
-        wmask2 = '1;
         @(posedge clock);
         if (!ready0 || !ready1 || !ready2)
             $fatal(1, "independent scalar/matrix traffic did not proceed");
-        $display("PASS DTCM_1MB TMA full-row writes, LSU/matrix byte masks and port arbitration");
+        $display("PASS DTCM_1MB matrix/TMA full-row writes, LSU byte masks and port arbitration");
         $finish;
     end
 

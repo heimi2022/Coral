@@ -512,7 +512,7 @@ coralnpu_v2_binary(
 cocotb_test_suite(
     name = "matrix_dtcm_gemm",
     simulators = ["verilator"],
-    testcases = ["c_api_dtcm_gemm", "c_api_dtcm_gemm_high"],
+    testcases = ["c_api_dtcm_gemm", "c_api_dtcm_gemm_high", "c_api_dtcm_stct"],
     verilator_model = "//tests/cocotb/performance:matrix_dtcm_gemm_model",
     tests_kwargs = {
         "hdl_toplevel": "MatrixCoreMiniAxi",
@@ -520,7 +520,11 @@ cocotb_test_suite(
         "seed": "42",
         "test_module": ["matrix_dtcm_gemm_test.py"],
         "deps": ["//coralnpu_test_utils:core_mini_axi_sim_interface"],
-        "data": [":matrix_c_api_dtcm_gemm_program", ":matrix_c_api_dtcm_gemm_high_program"],
+        "data": [
+            ":matrix_c_api_dtcm_gemm_program",
+            ":matrix_c_api_dtcm_gemm_high_program",
+            ":matrix_c_api_dtcm_stct_program",
+        ],
         "size": "large",
     },
 )
@@ -548,6 +552,14 @@ coralnpu_v2_binary(
         "//include:coral_matrix_gemm.h",
         "//include:coral_matrix_tiling.h",
     ],
+)
+
+coralnpu_v2_binary(
+    name = "matrix_c_api_dtcm_stct_program",
+    srcs = ["matrix_c_api_dtcm_stct_program.cc"],
+    dtcm_size_kbytes = 1088,
+    scalar_dtcm_size_kbytes = 64,
+    hdrs = ["//include:coral_matrix.h"],
 )
 
 cocotb_test_suite(

@@ -253,3 +253,94 @@ async def c_api_dtcm_gemm(dut):
 async def c_api_dtcm_gemm_high(dut):
     # C occupies the final 64 KiB of matrix DTCM, including the last 64B row.
     await run_dtcm_gemm(dut, high_address=True)
+
+
+@cocotb.test()
+async def c_api_dtcm_stct(dut):
+    """Execute ST_CT on CPU, then load its result through MemoryIssueUnit/LSU."""
+    m, n, k = 3, 5, 32
+    a_addr, b_addr = 0x40000, 0x41000
+    a_scale_addr, b_scale_addr = 0x42000, 0x42100
+    dst_addr, result_addr = 0x43000, 0x44000
+    dst_stride = 128
+
+    core = CoreMiniAxiInterface(dut, clock_ns=2.0)
+    await core.init()
+    await core.reset()
+    cocotb.start_soon(core.clock.start())
+    elf_path = runfiles.Create().Rlocation(
+        "coralnpu_hw/tests/cocotb/matrix_c_api_dtcm_stct_program.elf")
+    with open(elf_path, "rb") as elf:
+        entry = await core.load_elf(elf)
+
+    a = np.zeros((m, 64), dtype=np.uint8)
+    b = np.zeros((n, 64), dtype=np.uint8)
+    for row in range(m):
+        a[row, 0] = row + 1
+    for row in range(n):
+        b[row, 0] = row + 2
+    a_scale = np.zeros(64, dtype=np.uint8)
+    b_scale = np.zeros(64, dtype=np.uint8)
+    a_scale[:m] = 133
+    b_scale[:n] = 133
+
+    for address, data in (
+        (a_addr, a.reshape(-1)),
+        (b_addr, b.reshape(-1)),
+        (a_scale_addr, a_scale),
+        (b_scale_addr, b_scale),
+    ):
+        await core.write(address, data)
+    sentinel = np.full(n * dst_stride, 0xA5, dtype=np.uint8)
+    await core.write(dst_addr, sentinel)
+    await core.write(result_addr, np.full(4, 0xCC, dtype=np.uint8))
+
+    retired = []
+    running = True
+
+    async def monitor_retirement():
+        while running:
+            await RisingEdge(dut.io_aclk)
+            assert not int(dut.io_fault.value), "CPU fault during ST_CT test"
+            for lane in retirement_lane_indices(dut):
+                prefix = f"io_debug_rb_inst_{lane}"
+                if int(getattr(dut, prefix + "_valid").value):
+                    retired.append((
+                        int(getattr(dut, prefix + "_bits_pc").value),
+                        int(getattr(dut, prefix + "_bits_inst").value),
+                    ))
+
+    monitor_task = cocotb.start_soon(monitor_retirement())
+    await core.execute_from(entry)
+    try:
+        await core.wait_for_halted(timeout_cycles=30000)
+    finally:
+        running = False
+        monitor_task.cancel()
+
+    stct_indices = [i for i, (_, inst) in enumerate(retired)
+                    if (inst & 0x7F) == 0x2B and ((inst >> 28) & 0xF) == 6
+                    and ((inst >> 26) & 3) == 1 and ((inst >> 25) & 1) == 1]
+    assert len(stct_indices) == 1, f"Expected one retired ST_CT instruction, got {stct_indices}"
+    stct_index = stct_indices[0]
+    assert any((inst & 0x7F) == 0x03 and ((inst >> 12) & 7) == 2
+               for _, inst in retired[stct_index + 1:]), \
+        "Expected the dependent scalar LW to retire after ST_CT"
+
+    status = int.from_bytes((await core.read(result_addr, 4)).tobytes(), "little")
+    assert status == 0x40000000, \
+        f"Dependent LW observed stale/incorrect ST_CT output: {status:#x}"
+
+    actual = (await core.read(dst_addr, n * dst_stride)).tobytes()
+    for transposed_row in range(n):
+        row_offset = transposed_row * dst_stride
+        for transposed_col in range(m):
+            expected = float((transposed_col + 1) * (transposed_row + 2))
+            got = struct.unpack_from("<f", actual, row_offset + transposed_col * 4)[0]
+            assert got == expected, (
+                f"Transposed DTCM value mismatch row={transposed_row} col={transposed_col}: "
+                f"got {got}, expected {expected}")
+        assert actual[row_offset + 64:row_offset + dst_stride] == bytes([0xA5]) * 64, \
+            f"ST_CT overwrote row padding at transposed row {transposed_row}"
+
+    dut._log.info("PASS CPU ST_CT 3x5 transposition, dependent LSU load, and retirement ordering")

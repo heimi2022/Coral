@@ -2,6 +2,7 @@
 
 module matrix_dma_done_tb;
     parameter bit STANDALONE_STORE = 0;
+    parameter bit TRANSPOSE = 0;
 
     logic clk = 0;
     always #5 clk = !clk;
@@ -25,7 +26,6 @@ module matrix_dma_done_tb;
     wire dtcm_write_valid;
     wire [11:0] dtcm_write_addr;
     wire [511:0] dtcm_write_data;
-    wire [63:0] dtcm_write_mask;
     logic dtcm_write_ready = 0;
 
     integer reads = 0, writes = 0, completions = 0, collisions = 0;
@@ -39,11 +39,12 @@ module matrix_dma_done_tb;
             assign dtcm_read_valid = 1'b0;
             assign dtcm_read_addr = '0;
             MatrixDmaStore dut (
+                .store_transpose_i(TRANSPOSE),
                 .clk(clk), .rst_n(rst_n),
                 .store_valid_i(mem_valid), .store_ready_o(mem_ready),
                 .store_rob_age_i(age), .store_reg_i(2'd2), .store_source_sel_i(2'd2),
                 .store_elem_bytes_i(2'd2), .store_base_i(base[19:0]),
-                .store_stride_i(16'd64), .store_rows_i(8'd1), .store_cols_i(8'd16),
+                .store_stride_i(16'd64), .store_rows_i(8'd1), .store_cols_i(TRANSPOSE ? 8'd1 : 8'd16),
                 .busy_o(busy), .done_valid_o(done), .done_ready_i(done_ready),
                 .done_rob_age_o(done_age),
                 .matrix_rd_en_o(matrix_rd_en), .matrix_rd_reg_o(),
@@ -52,17 +53,17 @@ module matrix_dma_done_tb;
                 .matrix_rd_valid_i(matrix_rd_valid), .matrix_rd_data_i(512'b0),
                 .matrix_rd_ready_o(),
                 .dtcm_write_valid_o(dtcm_write_valid), .dtcm_write_ready_i(dtcm_write_ready),
-                .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data),
-                .dtcm_write_mask_o(dtcm_write_mask)
+                .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data)
             );
         end else begin : combined
             MatrixDma dut (
+                .mem_transpose_i(TRANSPOSE && mem_store),
                 .clk(clk), .rst_n(rst_n),
                 .mem_valid_i(mem_valid), .mem_ready_o(mem_ready), .mem_store_i(mem_store),
                 .mem_rob_age_i(age), .mem_reg_i(mem_store ? 3'd6 : 3'd0),
                 .mem_ab_scale_sel_i(1'b0), .mem_elem_bytes_i(2'd2),
                 .mem_base_i(base), .mem_stride_i(32'd64),
-                .mem_rows_i(8'd1), .mem_cols_i(8'd16),
+                .mem_rows_i(8'd1), .mem_cols_i(TRANSPOSE && mem_store ? 8'd1 : 8'd16),
                 .matrix_rd_en_o(matrix_rd_en), .matrix_rd_reg_o(),
                 .matrix_rd_addr_o(matrix_rd_addr), .matrix_rd_nblock_o(matrix_rd_nblock),
                 .matrix_rd_half_o(matrix_rd_half), .matrix_rd_source_sel_o(),
@@ -74,8 +75,7 @@ module matrix_dma_done_tb;
                 .dtcm_read_addr_o(dtcm_read_addr), .dtcm_rvalid_i(dtcm_rvalid),
                 .dtcm_rdata_i({512{1'b1}}),
                 .dtcm_write_valid_o(dtcm_write_valid), .dtcm_write_ready_i(dtcm_write_ready),
-                .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data),
-                .dtcm_write_mask_o(dtcm_write_mask)
+                .dtcm_write_addr_o(dtcm_write_addr), .dtcm_write_data_o(dtcm_write_data)
             );
 
             always @(posedge clk) begin
@@ -109,7 +109,7 @@ module matrix_dma_done_tb;
                 $fatal(1, "Load data mismatch");
             if (dtcm_write_valid && dtcm_write_ready) begin
                 if (writes >= 2 || dtcm_write_addr !== (writes == 0 ? 12'd4 : 12'd8) ||
-                    dtcm_write_mask !== {64{1'b1}} || dtcm_write_data !== 512'b0)
+                    (TRANSPOSE ? dtcm_write_data[31:0] !== 32'b0 : dtcm_write_data !== 512'b0))
                     $fatal(1, "Store payload/count mismatch write=%0d", writes);
                 writes <= writes + 1;
             end
@@ -167,6 +167,7 @@ module matrix_dma_done_tb;
             end
             done_ready = 1;
         end else begin
+            wait (dtcm_write_valid);
             send_command(0, 7'd17, 32'h0001_0800);
             // Align the final DTCM write with the final matrix write.
             do @(negedge clk); while (!ab_wr_en);
@@ -181,8 +182,8 @@ module matrix_dma_done_tb;
             completions != (STANDALONE_STORE ? 2 : 3) ||
             (!STANDALONE_STORE && (!seen_load || collisions != 1)))
             $fatal(1, "Completion test did not drain cleanly");
-        $display("PASS Matrix DMA completion standalone_store=%0d completions=%0d collisions=%0d",
-                 STANDALONE_STORE, completions, collisions);
+        $display("PASS Matrix DMA completion standalone_store=%0d transpose=%0d completions=%0d collisions=%0d",
+                 STANDALONE_STORE, TRANSPOSE, completions, collisions);
         $finish;
     end
 

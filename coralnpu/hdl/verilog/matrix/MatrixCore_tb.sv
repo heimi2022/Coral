@@ -15,7 +15,6 @@ module MatrixCore_tb;
     logic [31:0]  cfg_m_i;
     logic [31:0]  cfg_k_i;
     logic [31:0]  cfg_n_i;
-    logic         cfg_xmsaten_i;
 
     logic         busy_o;
     logic         done_valid_o;
@@ -52,7 +51,6 @@ module MatrixCore_tb;
         .mem_cols_i(8'b0),
         .cfg_k_i(cfg_k_i),
         .cfg_n_i(cfg_n_i),
-        .cfg_xmsaten_i(cfg_xmsaten_i),
         .busy_o(busy_o),
         .done_valid_o(done_valid_o),
         .xmsat_set_valid_o(xmsat_set_valid_o),
@@ -92,7 +90,6 @@ module MatrixCore_tb;
             cfg_m_i = '0;
             cfg_k_i = '0;
             cfg_n_i = '0;
-            cfg_xmsaten_i = 1'b0;
             tile_dbg_wr_en_i = 1'b0;
             tile_dbg_wr_reg_i = '0;
             tile_dbg_wr_data_i = '0;
@@ -292,7 +289,6 @@ module MatrixCore_tb;
             cfg_m_i = 32'd2;
             cfg_k_i = 32'd4;
             cfg_n_i = 32'd3;
-            cfg_xmsaten_i = 1'b0;
 
             dbg_write_tile(2'd0, tile_a);
             dbg_write_tile(2'd1, tile_b);
@@ -342,7 +338,6 @@ module MatrixCore_tb;
             cfg_m_i = 32'd1;
             cfg_k_i = 32'd2;
             cfg_n_i = 32'd1;
-            cfg_xmsaten_i = 1'b0;
 
             dbg_write_tile(2'd2, tile_a);
             dbg_write_tile(2'd3, tile_b);
@@ -381,7 +376,6 @@ module MatrixCore_tb;
             cfg_m_i = 32'd1;
             cfg_k_i = 32'd32;
             cfg_n_i = 32'd1;
-            cfg_xmsaten_i = 1'b1;
 
             dbg_write_tile(2'd1, tile_a);
             dbg_write_tile(2'd2, tile_b);
@@ -415,7 +409,6 @@ module MatrixCore_tb;
             cfg_m_i = 32'd5;
             cfg_k_i = 32'd1;
             cfg_n_i = 32'd1;
-            cfg_xmsaten_i = 1'b0;
 
             dbg_write_tile(2'd0, tile_a);
             dbg_write_tile(2'd1, tile_b);

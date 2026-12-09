@@ -15,7 +15,6 @@ module dtcm_256kb_tb;
     logic port2_valid = 1'b0;
     logic [11:0] port2_addr = '0;
     logic [511:0] port2_wdata = '0;
-    logic [63:0] port2_wmask = '0;
     wire port0_ready;
     wire port1_ready;
     wire port2_ready;
@@ -52,7 +51,6 @@ module dtcm_256kb_tb;
         .valid2 (port2_valid),
         .addr2 (port2_addr),
         .wdata2 (port2_wdata),
-        .wmask2 (port2_wmask),
         .ready2 (port2_ready)
     );
 
@@ -175,12 +173,7 @@ module dtcm_256kb_tb;
             end
         end
         if (accepted2) begin
-            for (integer byte_idx = 0; byte_idx < 64; byte_idx++) begin
-                if (port2_wmask[byte_idx]) begin
-                    reference_data[port2_addr][byte_idx * 8 +: 8] =
-                        port2_wdata[byte_idx * 8 +: 8];
-                end
-            end
+            reference_data[port2_addr] = port2_wdata;
         end
         port_grants[0] += int'(accepted0);
         port_grants[1] += int'(accepted1);
@@ -331,7 +324,6 @@ module dtcm_256kb_tb;
         port2_valid = 1'b1;
         port2_addr = 12'(2048 + 91);
         port2_wdata = pattern(2048 + 91, 1'b1);
-        port2_wmask = 64'h5555aaaaaaaa5555;
         concurrent_cycle();
         if (last_accepted !== 3'b111) begin
             $fatal(1, "Different-unit requests did not proceed in parallel");
@@ -344,7 +336,7 @@ module dtcm_256kb_tb;
         @(negedge clock);
         access_valid = 1'b0;
         read_port1(12'(2048 + 91));
-        $display("PASS three-port parallel access and matrix byte-masked write");
+        $display("PASS three-port parallel access and matrix full-row write");
 
         // Nine cycles of three-way contention must serve each port three times.
         for (integer port_idx = 0; port_idx < 3; port_idx++) begin
@@ -360,7 +352,6 @@ module dtcm_256kb_tb;
         port2_valid = 1'b1;
         port2_addr = 12'd144;
         port2_wdata = pattern(144, 1'b1);
-        port2_wmask = '1;
         repeat (9) begin
             concurrent_cycle();
         end
@@ -419,7 +410,6 @@ module dtcm_256kb_tb;
                 choice = next_random();
                 port2_valid = choice[0];
                 port2_addr = 12'(next_random());
-                port2_wmask = {next_random(), next_random()};
                 for (integer word_idx = 0; word_idx < 16; word_idx++) begin
                     port2_wdata[word_idx * 32 +: 32] = next_random();
                 end
