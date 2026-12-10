@@ -14,7 +14,7 @@ module AxiReadBurstCtrl #(
     parameter integer AXI_DATA_WIDTH = 512,
     parameter integer AXI_ARUSER_WIDTH = 1,
     parameter integer AXI_RUSER_WIDTH = 1,
-    parameter integer READ_OUTSTANDING_DEPTH = 4
+    parameter integer READ_OUTSTANDING_DEPTH = 8
 ) (
     input  logic                          clk,
     input  logic                          rst_n,

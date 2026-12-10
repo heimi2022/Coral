@@ -212,6 +212,7 @@ chisel_library(
     ],
     resources = [
         "//hdl/verilog/matrix:matrix_rtl",
+        "//hdl/verilog/sram/MatrixReg:rtl",
         "//hdl/verilog/sram/transpose:rtl",
     ],
     deps = [

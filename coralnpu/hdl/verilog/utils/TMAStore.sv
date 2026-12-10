@@ -283,9 +283,9 @@ module TMAStore #(
     assign {aw_ctx_dtcm_line, aw_ctx_beats} = aw_ctx_data_out;
 
     // 2) 源数据读取：只有 AW 已握手的 burst 才读取 DTCM。
-    // 预留达到两个 beat 时停发读请求；这里未使用同拍 W 出队的空间旁路。
+    // W 握手当拍释放一个预订槽，可同时发新读，保持连续供数。
     assign dtcm_read_valid_o = dtcm_active_q &&
-        (read_reserved_q < READ_COUNT_W'(DATA_FIFO_DEPTH));
+        (read_reserved_q < READ_COUNT_W'(DATA_FIFO_DEPTH) || w_fire);
     assign dtcm_read_addr_o = dtcm_line_q;
     assign dtcm_read_fire = dtcm_read_valid_o && dtcm_read_ready_i;
     // 最后一个读请求握手即可切换下一 burst，不必等待其数据返回或 WLAST。

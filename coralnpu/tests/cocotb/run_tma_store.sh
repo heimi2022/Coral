@@ -22,6 +22,8 @@ run_case() {
 }
 
 run_case single_block ROWS=1 ROW_BLOCKS=1 DDR_LINE=64 STALL_MODE=0
+run_case continuous_full_page ROWS=1 ROW_BLOCKS=64 DDR_LINE=64 STALL_MODE=0 \
+    CHECK_W_CONTINUOUS=1
 run_case full_page ROWS=1 ROW_BLOCKS=64 DDR_LINE=64
 run_case page_plus_one ROWS=1 ROW_BLOCKS=65 DDR_LINE=64
 run_case four_outstanding ROWS=2 ROW_BLOCKS=4 HOLD_B=1

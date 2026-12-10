@@ -212,22 +212,14 @@ module CMatrixReg (
     generate
         for (gen_reg_idx = 0; gen_reg_idx < 4; gen_reg_idx = gen_reg_idx + 1) begin : g_c_reg
             for (gen_bank_idx = 0; gen_bank_idx < BANK_COUNT; gen_bank_idx = gen_bank_idx + 1) begin : g_bank
-                // 每个 bank 为 64 行 x 64B 的单端口 SRAM。
-                sram_sp #(
-                    .DATA_WIDTH ( 512 ),
-                    .DEPTH      ( 64  ),
-                    .ADDR_WIDTH ( 6   )
-                ) u_sram (
+                // 每个 64 x 64B bank 由四颗 64 x 16B compiler 宏并联组成。
+                C_Reg_64_64B u_sram (
                     .Q    ( bank_q[gen_reg_idx][gen_bank_idx]    ),
                     .CLK  ( clk                                   ),
                     .CEN  ( bank_cen[gen_reg_idx][gen_bank_idx]  ),
                     .WEN  ( bank_wen[gen_reg_idx][gen_bank_idx]  ),
                     .A    ( bank_addr[gen_reg_idx][gen_bank_idx] ),
-                    .D    ( bank_d[gen_reg_idx][gen_bank_idx]    ),
-                    .EMA  ( 3'b000                                ),
-                    .EMAW ( 2'b00                                 ),
-                    .EMAS ( 1'b0                                  ),
-                    .RET1N( 1'b1                                  )
+                    .D    ( bank_d[gen_reg_idx][gen_bank_idx]    )
                 );
             end
         end

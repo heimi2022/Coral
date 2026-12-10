@@ -20,6 +20,7 @@ for model in compiler verilator; do
             "-Pmatrix_core_dtcm_store_tb.COLS=$cols" \
             "-Pmatrix_core_dtcm_store_tb.BASE_LINE=$base_line" \
             -o "$build_dir/test.vvp" hdl/verilog/matrix/*.sv \
+            hdl/verilog/sram/MatrixReg/*.v hdl/verilog/sram/MatrixReg/*.sv \
             hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv \
             hdl/verilog/sram/DTCM/DTCM_1024_16B.v \
             hdl/verilog/sram/DTCM/DTCM_1024_16B_sim.sv \

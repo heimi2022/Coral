@@ -3,6 +3,8 @@ load("//tests/cocotb:build_defs.bzl", "VERILATOR_BUILD_ARGS")
 
 package(default_visibility = ["//tests/cocotb:__pkg__"])
 
+exports_files(["matrix_dtcm_gemm.vlt.tpl"])
+
 # Keep the full CPU configuration, without waveform instrumentation.
 verilator_cocotb_model(
     name = "matrix_dtcm_gemm_model",

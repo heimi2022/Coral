@@ -10,6 +10,7 @@ module tma_store_stress_tb #(
     parameter bit HOLD_B = 1'b0,
     parameter bit PAUSE_AW = 1'b0,
     parameter bit ALIGN_AW_B = 1'b0,
+    parameter bit CHECK_W_CONTINUOUS = 1'b0,
     // 测试响应码不影响搬运；-1 为全 OKAY，其它值指定第一条命令的 SLVERR 序号。
     parameter int FAULT_INDEX = -1
 );
@@ -201,6 +202,10 @@ module tma_store_stress_tb #(
                 $fatal(1, "reservation/outstanding scoreboard mismatch");
             if (dut.data_fifo_push && dut.data_fifo_full)
                 $fatal(1, "DTCM return would overflow data FIFO");
+            // 无背压单 burst：首块送出后，后续每拍都应完成一个 W 握手。
+            if (CHECK_W_CONTINUOUS && w_count > 0 && w_count < ROWS * ROW_BLOCKS &&
+                !(wvalid && wready))
+                $fatal(1, "W stream bubble after block %0d", w_count);
             if (done_valid && (aw_count != expected_bursts || b_count != expected_bursts ||
                 w_count != ROWS * ROW_BLOCKS || read_count != ROWS * ROW_BLOCKS))
                 $fatal(1, "completion before all data and responses drained");

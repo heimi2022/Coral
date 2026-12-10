@@ -8,7 +8,7 @@ module TMA #(
     parameter int AXI_ADDR_W = 32,
     parameter int AXI_DATA_W = 512,
     parameter int AXI_ID_W   = 1,
-    parameter int READ_OUTSTANDING_DEPTH = 4,
+    parameter int READ_OUTSTANDING_DEPTH = 8,
     parameter int WRITE_OUTSTANDING_DEPTH = 4,
     parameter int CMD_QUEUE_DEPTH = 8,
     // DTCM 的绝对字节基地址，要求 64B 对齐。

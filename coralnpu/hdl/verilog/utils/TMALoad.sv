@@ -5,13 +5,15 @@ DDR/DTCM 的 base 均使用绝对 64B 行号，stride 均使用 64B 为单位的
 请求侧按 64B 块计数，每行按 4KB 边界拆分；暂不合并相邻逻辑行。
 AXI 返回按完整 64B 块进入两项 FIFO，不再进行字节移位或跨拍拼接。
 DDR 约定无错误，忽略 RRESP；所有返回数据写入 DTCM 后再报告完成。
+
+TODO ： 行宽等于 stride 时，当前行的最后一个块和下一行的第一个块可以合并为一个 burst，减少一次 AR/返回延迟。
 */
 
 module TMALoad #(
     parameter int AXI_ADDR = 32,
     parameter int AXI_DATA = 512,
     parameter int AXI_ID   = 1,
-    parameter int READ_OUTSTANDING_DEPTH = 4
+    parameter int READ_OUTSTANDING_DEPTH = 8
 ) (
     input  logic                     clk,
     input  logic                     rst_n,

@@ -121,8 +121,7 @@ module MatrixCore #(
     logic                           ab_rd0_valid_w;
     logic [PE_ACT_INPUT_W-1:0]      ab_rd0_data_w;
     logic                           ab_rd1_valid_w;
-    logic [PE_WEIGHT_INPUT_W-1:0]   ab_rd1_data1_w;
-    logic [PE_WEIGHT_INPUT_W-1:0]   ab_rd1_data2_unused;
+    logic [PE_WEIGHT_INPUT_W-1:0]   ab_rd1_data_w;
     logic                           ab_scale_rd0_valid_w;
     logic [255:0]                   ab_scale_rd0_data_w;
     logic                           ab_scale_rd1_valid_w;
@@ -299,12 +298,10 @@ module MatrixCore #(
         .rd0_data_o   ( ab_rd0_data_w             ),
         .rd1_en_i     ( pe_rs2_read_valid_w       ),
         .rd1_reg_i    ( pe_rs2_reg_w[1:0]         ),
-        .rd1_mode_i   ( 1'b0                      ),
         .rd1_col_i    ( pe_rs2_col_w              ),
         .rd1_addr_i   ( pe_rs2_addr_w             ),
         .rd1_valid_o  ( ab_rd1_valid_w            ),
-        .rd1_data1_o  ( ab_rd1_data1_w            ),
-        .rd1_data2_o  ( ab_rd1_data2_unused       )
+        .rd1_data_o   ( ab_rd1_data_w             )
     );
 
     // DMA 写入 A/B scale；pe_ctrl 读取 scale 并送入累加器参与计算。
@@ -445,7 +442,7 @@ module MatrixCore #(
         .rs1_scale_bank_o       ( pe_rs1_scale_bank_w           ),
         .rs1_scale_kblock_o     ( pe_rs1_scale_kblock_w         ),
         .rs1_scale_read_valid_o ( pe_rs1_scale_read_valid_w     ),
-        .rs2_data_i             ( ab_rd1_data1_w                ),
+        .rs2_data_i             ( ab_rd1_data_w                 ),
         .rs2_data_valid_i       ( ab_rd1_valid_w                ),
         .rs2_o                  ( pe_rs2_reg_w                  ),
         .rs2_addr_o             ( pe_rs2_addr_w                 ),

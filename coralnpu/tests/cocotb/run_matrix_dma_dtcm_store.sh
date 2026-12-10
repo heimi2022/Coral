@@ -6,7 +6,8 @@ build_dir=$(mktemp -d "${TMPDIR:-/tmp}/matrix_dma_dtcm_store.XXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
 cd "$repo_dir"
 
-transpose_rtl=(hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv)
+transpose_rtl=(hdl/verilog/sram/transpose/*.v hdl/verilog/sram/transpose/*.sv
+    hdl/verilog/matrix/transpose_buffer.sv)
 
 for shape in '3 3' '19 16' '64 16'; do
     read -r rows cols <<< "$shape"
