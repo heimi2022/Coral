@@ -9,11 +9,10 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
   class Tester extends Module {
     // 缩小存储容量以控制仿真开销；启用完整向量退休记录，覆盖精简配置没有的逻辑。
     val p = new Parameters {
-      override val retirementBufferSize = 8
+      override val probSegmentCount = 2
     }
     p.enableRvv = true
     p.enableMatrix = true
-    p.enableVerification = true
 
     val io = IO(new Bundle {
       val enqueueCount = Input(UInt(log2Ceil(p.instructionLanes + 1).W))
@@ -21,10 +20,10 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
       val store = Input(Bool())
       val vector = Input(Bool())
       val vectorWrites = Input(Vec(p.instructionLanes, Valid(new VectorWriteDataIO(p))))
-      val pcQuery = Input(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+      val pcQuery = Input(Valid(UInt((p.robAgeIndexWidth + 1).W)))
       val pcResponse = Output(Valid(UInt(32.W)))
       val done = Input(Vec(2, Valid(new RobAge(p))))
-      val storeComplete = Input(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+      val storeComplete = Input(Valid(UInt((p.robAgeIndexWidth + 1).W)))
       val allocAge = Output(Vec(p.instructionLanes, new RobAge(p)))
       val retired = Output(new RetirementBufferDebugIO(p))
       val empty = Output(Bool())
@@ -33,11 +32,13 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
     val rob = Module(new RetirementBuffer(p, mini = false))
     rob.io.tmaInstr := VecInit.fill(p.instructionLanes)(false.B)
     rob.io.tmaComplete := 0.U.asTypeOf(rob.io.tmaComplete)
-    rob.io.pcQuery := io.pcQuery
+    rob.io.pcQuery.valid := io.pcQuery.valid
+    rob.io.pcQuery.bits := io.pcQuery.bits.asTypeOf(new RobAge(p))
     io.pcResponse := rob.io.pcResponse
     rob.io.fault := 0.U.asTypeOf(rob.io.fault)
-    rob.io.memoryFaultIndex := 0.U.asTypeOf(rob.io.memoryFaultIndex)
-    rob.io.storeComplete := io.storeComplete
+    rob.io.memoryFaultAge := 0.U.asTypeOf(rob.io.memoryFaultAge)
+    rob.io.storeComplete.valid := io.storeComplete.valid
+    rob.io.storeComplete.bits := io.storeComplete.bits.asTypeOf(new RobAge(p))
     rob.io.matrixComplete.get := io.done
     rob.io.writeDataVector.get := io.vectorWrites
     for (port <- rob.io.writeDataScalar) port := 0.U.asTypeOf(port)
@@ -109,10 +110,11 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
       }
 
       for (round <- 0 until 2) {
-        advanceEmpty(if (round == 0) dut.p.retirementBufferSize - 1
-                     else dut.p.retirementBufferSize - 2)
-        dut.io.allocAge(0).index.expect((dut.p.retirementBufferSize - 1).U)
-        // 队首 Store 在末槽，向量指令在槽位 0；向量完成后必须等待更老的 Store。
+        advanceEmpty(dut.p.probSegmentSize - 2)
+        val storeAge = dut.io.allocAge(0).index.peek().litValue
+        dut.io.allocAge(0).index.expect((round * dut.p.probSegmentSize +
+          dut.p.probSegmentSize - 2).U)
+        // 两条指令占满当前 PROB 段；向量完成后仍须等待更老的 Store。
         enqueue(0x100, store = true)
         enqueue(0x104, vector = true)
         val firstData = BigInt("112233445566778899aabbccddeeff00", 16) + round
@@ -135,7 +137,7 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
         dut.clock.step()
 
         dut.io.storeComplete.valid.poke(true.B)
-        dut.io.storeComplete.bits.poke((dut.p.retirementBufferSize - 1).U)
+        dut.io.storeComplete.bits.poke(storeAge.U)
         dut.clock.step()
         dut.io.storeComplete.valid.poke(false.B)
 

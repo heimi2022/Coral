@@ -12,10 +12,13 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
   private val matrixTestAge = 0x53
 
   class Tester(testRobSpace: Boolean = false, testMatrixActive: Boolean = false,
-               testMatrixReady: Boolean = false) extends Module {
+               testMatrixReady: Boolean = false,
+               lsuCapacity: Int = p.instructionLanes,
+               extraInstructions: Seq[Long] = Seq.empty) extends Module {
     val io = IO(new Bundle {
       val inst_valid = Input(Bool())
       val inst_ready = Output(Bool())
+      val lane_ready = Output(Vec(p.instructionLanes, Bool()))
       val undef_fault = Output(Bool())
       val matrixZero_ready = Input(Bool())
       val matrixZero_valid = Output(Bool())
@@ -80,7 +83,7 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
     dispatch.io.interlock := false.B
     dispatch.io.scoreboard.regd := 0.U
     dispatch.io.scoreboard.comb := 0.U
-    dispatch.io.lsuQueueCapacity := p.instructionLanes.U
+    dispatch.io.lsuQueueCapacity := lsuCapacity.U
     dispatch.io.retirement_buffer_nSpace :=
       io.retirement_buffer_nSpace.getOrElse(p.instructionLanes.U)
     dispatch.io.robAge := 0.U.asTypeOf(dispatch.io.robAge)
@@ -106,10 +109,12 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
     dispatch.io.matrixMem.get.ready := io.matrixReady.getOrElse(true.B)
 
     for (i <- 0 until p.instructionLanes) {
-      dispatch.io.inst(i).valid := false.B
+      dispatch.io.inst(i).valid := (i > 0 && extraInstructions.size >= i).B
       dispatch.io.inst(i).bits.addr := 0.U
-      dispatch.io.inst(i).bits.inst := 0.U
+      dispatch.io.inst(i).bits.inst :=
+        (if (i > 0 && extraInstructions.size >= i) extraInstructions(i - 1) else 0L).U
       dispatch.io.inst(i).bits.brchFwd := false.B
+      io.lane_ready(i) := dispatch.io.inst(i).ready
       dispatch.io.lsu(i).ready := true.B
       dispatch.io.mlu(i).ready := true.B
       dispatch.io.dvu(i).ready := true.B
@@ -213,6 +218,41 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
         dut.io.inst_ready.expect((space > 0).B)
         dut.io.matrix_valid.expect((space > 0).B)
       }
+    }
+  }
+
+  "Apply LSU queue capacity only to memory instructions" in {
+    simulate(new Tester(lsuCapacity = 0)) { dut =>
+      dut.io.matrixZero_ready.poke(true.B)
+      dut.io.inst_valid.poke(true.B)
+      dut.io.inst_addr.poke(0.U)
+      dut.io.inst_brchFwd.poke(false.B)
+      dut.io.retirement_buffer_empty.poke(true.B)
+
+      dut.io.inst_bits.poke(0x001A0A13L.U) // addi x20, x20, 1
+      dut.io.inst_ready.expect(true.B)
+      dut.io.alu_valid.expect(true.B)
+
+      dut.io.inst_bits.poke(0x00002083L.U) // lw x1, 0(x0)
+      dut.io.inst_ready.expect(false.B)
+      dut.io.lane_ready(0).expect(false.B)
+    }
+  }
+
+  "Count only LSU instructions against same-cycle queue capacity" in {
+    val addi = 0x001A0A13L
+    val lw = 0x00002083L
+    simulate(new Tester(lsuCapacity = 1, extraInstructions = Seq(addi, lw))) { dut =>
+      dut.io.matrixZero_ready.poke(true.B)
+      dut.io.inst_valid.poke(true.B)
+      dut.io.inst_addr.poke(0.U)
+      dut.io.inst_bits.poke(lw.U)
+      dut.io.inst_brchFwd.poke(false.B)
+      dut.io.retirement_buffer_empty.poke(true.B)
+
+      dut.io.lane_ready(0).expect(true.B)
+      dut.io.lane_ready(1).expect(true.B)
+      dut.io.lane_ready(2).expect(false.B)
     }
   }
 

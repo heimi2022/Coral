@@ -16,7 +16,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
 from cocotb.utils import get_sim_time
 from bazel_tools.tools.python.runfiles import runfiles
 from coralnpu_test_utils.core_mini_axi_interface import (
-    CoreMiniAxiInterface, retirement_lane_indices,
+    CoreMiniAxiInterface, RetirementTrace,
 )
 
 
@@ -360,20 +360,17 @@ async def exercise(dut, stalled, zero=False):
     retired_zero = []
 
     async def monitor_retirement():
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while len(retired) < len(expected_instructions):
             await RisingEdge(dut.io_aclk)
             assert not int(dut.io_fault.value), f"CPU fault; last retired PCs: {retired[-8:]}"
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                assert not int(getattr(dut, prefix + "_bits_trap").value), f"Trap at {pc:#x}"
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                assert not retirement.trap, f"Trap at {pc:#x}"
                 if len(retired) == len(expected_instructions):
                     break
                 assert pc == ENTRY + 4 * len(retired), f"Out-of-order/unexpected retirement {pc:#x}"
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+                inst = retirement.inst
                 assert inst == expected_instructions[pc], f"Wrong retired instruction at {pc:#x}"
                 retired.append(pc)
                 if pc in zero_pcs:
@@ -491,18 +488,15 @@ async def c_api_elf_c_load_store(dut):
     matrix_retirements = []
 
     async def monitor_matrix_retirement():
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while not int(dut.io_halted.value):
             await RisingEdge(dut.io_aclk)
             assert not int(dut.io_fault.value), "CPU fault while executing C API ELF"
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                inst = retirement.inst
                 if (inst & 0x7F) == 0x2B and ((inst >> 26) & 0x3) == 1:
-                    assert not int(getattr(dut, prefix + "_bits_trap").value), (
+                    assert not retirement.trap, (
                         f"Matrix memory instruction trapped at {pc:#x}: {inst:#010x}"
                     )
                     matrix_retirements.append((pc, inst))
@@ -592,7 +586,7 @@ async def _run_c_api_matmul_elf(dut, elf_path):
                       "LOAD C", "MATMUL", "STORE C"]
 
     async def monitor_matrix_retirement():
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while not int(dut.io_halted.value):
             await RisingEdge(dut.io_aclk)
             diagnostic["cycles"] += 1
@@ -608,12 +602,9 @@ async def _run_c_api_matmul_elf(dut, elf_path):
                 dispatched.append((pc, inst))
                 if inst == 0x08000073 and diagnostic["mpause_dispatch"] is None:
                     diagnostic["mpause_dispatch"] = (diagnostic["cycles"], pc)
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                inst = retirement.inst
                 retired.append((pc, inst))
                 if inst == 0x08000073 and diagnostic["mpause_retire"] is None:
                     diagnostic["mpause_retire"] = (diagnostic["cycles"], pc)
@@ -860,19 +851,16 @@ async def c_api_elf_gemm(dut):
 
     async def monitor_matrix_retirement():
         nonlocal read_cursor
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while not int(dut.io_halted.value):
             await RisingEdge(dut.io_aclk)
             assert not int(dut.io_fault.value), "CPU fault while executing C API GEMM ELF"
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                inst = retirement.inst
                 if (inst & 0x7F) != 0x2B:
                     continue
-                assert not int(getattr(dut, prefix + "_bits_trap").value), (
+                assert not retirement.trap, (
                     f"Matrix instruction trapped at {pc:#x}: {inst:#010x}"
                 )
 
@@ -1096,7 +1084,7 @@ async def _run_c_api_elf_multicreg_gemm(
     async def monitor_matrix_retirement():
         nonlocal last_matrix_pc, last_matrix_kind
         nonlocal peak_unretired_matmuls
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         cycles = 0
         while not int(dut.io_halted.value):
             await RisingEdge(dut.io_aclk)
@@ -1112,11 +1100,8 @@ async def _run_c_api_elf_multicreg_gemm(
                     pc = int(getattr(dut, prefix + "_instAddr").value)
                     new_matmuls.append(pc)
                     matmul_dispatches.append({"pc": pc, "ns": get_sim_time(unit="ns")})
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                inst = retirement.inst
                 if (inst & 0x7F) != 0x2B:
                     continue
                 uop = (inst >> 26) & 0x3
@@ -1131,14 +1116,14 @@ async def _run_c_api_elf_multicreg_gemm(
                 elif uop == 2 and func == 1:
                     kind = "MATMUL"
                     matrix_counts["MATMUL"] += 1
-                    pc = int(getattr(dut, prefix + "_bits_pc").value)
+                    pc = retirement.pc
                     assert outstanding_matmuls and outstanding_matmuls.popleft() == pc
                 elif uop == 3:
                     kind = "MZERO"
                     matrix_counts["MZERO"] += 1
                 else:
                     continue
-                last_matrix_pc = int(getattr(dut, prefix + "_bits_pc").value)
+                last_matrix_pc = retirement.pc
                 last_matrix_kind = kind
             outstanding_matmuls.extend(new_matmuls)
             peak_unretired_matmuls = max(peak_unretired_matmuls, len(outstanding_matmuls))
@@ -1568,7 +1553,7 @@ async def exercise_matmul(dut, k, repetitions=1, stalled=False, m=3, n=5, c_reg=
         nonlocal store_dispatch_cycle
         nonlocal scalar_dispatched_before_matrix_retire
         nonlocal rvv_dispatched_before_matrix_retire
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while len(retired) < len(expected_words):
             await RisingEdge(dut.io_aclk)
             cycle += 1
@@ -1587,16 +1572,13 @@ async def exercise_matmul(dut, k, repetitions=1, stalled=False, m=3, n=5, c_reg=
                 elif name.startswith("RVV") and matrix_retire_cycle is None:
                     rvv_dispatched_before_matrix_retire = True
             assert not int(dut.io_fault.value), f"CPU fault after {len(retired)} instructions"
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                assert not int(getattr(dut, prefix + "_bits_trap").value), f"Trap at {pc:#x}"
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                assert not retirement.trap, f"Trap at {pc:#x}"
                 if len(retired) == len(expected_words):
                     break
                 assert pc == ENTRY + 4 * len(retired), f"Unexpected retirement {pc:#x}"
-                assert int(getattr(dut, prefix + "_bits_inst").value) == expected_words[len(retired)]
+                assert retirement.inst == expected_words[len(retired)]
                 retired.append(pc)
                 if commands.get(pc, "").startswith("MATMUL"):
                     matrix_retire_cycle = cycle
@@ -1746,7 +1728,7 @@ async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
 
     async def monitor():
         cycle = 0
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while len(retired) < len(expected_words):
             await RisingEdge(dut.io_aclk)
             cycle += 1
@@ -1758,14 +1740,11 @@ async def exercise_matrix_cfg_overlap(dut, first_n, second_n, stalled):
                     name = names.get(pc, "")
                     if name.startswith("MMACC") or name in ("FIRST CFG", "SECOND CFG"):
                         dispatched.setdefault(name, cycle)
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                assert not int(getattr(dut, prefix + "_bits_trap").value), f"Trap at {pc:#x}"
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                assert not retirement.trap, f"Trap at {pc:#x}"
                 assert pc == ENTRY + 4 * len(retired), f"Unexpected retirement {pc:#x}"
-                assert int(getattr(dut, prefix + "_bits_inst").value) == expected_words[len(retired)]
+                assert retirement.inst == expected_words[len(retired)]
                 retired.append(pc)
                 name = names.get(pc, "")
                 if name.startswith("MMACC") or name == "LAST LOAD":

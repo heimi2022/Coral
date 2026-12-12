@@ -23,8 +23,6 @@
 +incdir+./common/coralnpu_axi_slave
 +incdir+./common/coralnpu_irq
 +incdir+./common/transaction_item
-+incdir+./common/rvvi
-+incdir+./common/cosim
 +incdir+./env
 +incdir+./tests
 +incdir+./tb
@@ -35,7 +33,6 @@
 ./common/coralnpu_axi_master/coralnpu_axi_master_if.sv
 ./common/coralnpu_axi_slave/coralnpu_axi_slave_if.sv
 ./common/coralnpu_irq/coralnpu_irq_if.sv
-./common/cosim/coralnpu_cosim_dpi_if.sv
 
 // UVM Packages (in dependency order)
 ./common/memory_map_pkg.sv
@@ -43,8 +40,6 @@
 ./common/coralnpu_axi_master/coralnpu_axi_master_agent_pkg.sv
 ./common/coralnpu_axi_slave/coralnpu_axi_slave_agent_pkg.sv
 ./common/coralnpu_irq/coralnpu_irq_agent_pkg.sv
-./common/cosim/coralnpu_rvvi_agent_pkg.sv
-./common/cosim/coralnpu_cosim_checker_pkg.sv
 ./env/coralnpu_env_pkg.sv
 ./tests/coralnpu_test_pkg.sv
 

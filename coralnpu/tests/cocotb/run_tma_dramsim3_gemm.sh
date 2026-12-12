@@ -4,6 +4,22 @@ set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo_dir"
 artifact_dir=${1:-/tmp/coral_tma_dramsim3_gemm}
+case ${2:-64} in
+    8) suite=matrix_tma_dramsim3_gemm ;;
+    64) suite=matrix_tma_dramsim3_gemm_itcm64 ;;
+    *) printf 'ITCM size must be 8 or 64 KiB\n' >&2; exit 2 ;;
+esac
+case ${3:-128} in
+    128) testcase=c_api_tma_dramsim3_gemm ;;
+    256)
+        if [[ ${2:-64} != 64 ]]; then
+            printf 'The K=256 test uses the 64 KiB ITCM configuration\n' >&2
+            exit 2
+        fi
+        testcase=c_api_tma_dramsim3_gemm_k256
+        ;;
+    *) printf 'GEMM K must be 128 or 256\n' >&2; exit 2 ;;
+esac
 mkdir -p "$artifact_dir"
 artifact_dir=$(cd -- "$artifact_dir" && pwd)
 
@@ -29,7 +45,7 @@ export CORAL_DRAMSIM3_OUTPUT_DIR="$artifact_dir/dramsim3"
 printf 'TMA GEMM DRAMsim3 config: %s\n' "$config"
 printf 'DDR peak bandwidth: 32 GB/s shared, TMA AXI width 64B, clock 500 MHz\n'
 
-bazel test //tests/cocotb:matrix_tma_dramsim3_gemm_c_api_tma_dramsim3_gemm \
+bazel test "//tests/cocotb:${suite}_${testcase}" \
     --java_runtime_version=remotejdk_11 \
     --strategy=TestRunner=local \
     --test_env="CORAL_DRAMSIM3_LIBRARY=$CORAL_DRAMSIM3_LIBRARY" \

@@ -1,5 +1,8 @@
 # 899.703 MAC/cycle 波形分析
 
+> 本文保留旧矩阵 AXI 路径的分析记录。文中的 `run_matrix_gemm_wave.sh`
+> 已删除；当前 DDR GEMM 使用 `tests/cocotb/run_tma_dramsim3_gemm.sh`。
+
 分析日期：2026-10-18。输入产物目录为
 `/tmp/coral_matrix_gemm_512_after_899/`。
 本次只增加分析脚本和记录，没有改 GEMM 的发射顺序或 RTL。

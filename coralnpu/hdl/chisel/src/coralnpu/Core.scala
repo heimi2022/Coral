@@ -117,8 +117,6 @@ object EmitCore extends App {
             p.enableFloat = arg.split("=")(1).toBoolean
         } else if (arg.startsWith("--enableMatrix")) { 
             p.enableMatrix = arg.split("=")(1).toBoolean 
-        } else if (arg.startsWith("--enableVerification")) {
-            p.enableVerification = arg.split("=")(1).toBoolean
         } else if (arg.startsWith("--lsuDataBits")) {
             p.lsuDataBits = arg.split("=")(1).toInt
         } else if (arg.startsWith("--itcmSizeKBytes")) {
@@ -181,7 +179,7 @@ object EmitCore extends App {
         case Some(targetDir) => {
         {
             lazy val core2 = if (useAxi) {
-                new CoreAxi(p, moduleName)
+                new CoreAxi(p, finalModuleName)
             } else {
                 new Core(p, moduleName)
             }

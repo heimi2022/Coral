@@ -75,6 +75,12 @@ py_library(
     visibility = ["//visibility:public"],
 )
 
+py_test(
+    name = "retirement_trace_test",
+    srcs = ["retirement_trace_test.py"],
+    deps = [":core_mini_axi_sim_interface"],
+)
+
 py_library(
     name = "sim_test_fixture",
     srcs = [

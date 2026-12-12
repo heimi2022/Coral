@@ -29,8 +29,6 @@ module coralnpu_tb_top;
   import coralnpu_axi_master_agent_pkg::*;
   import coralnpu_axi_slave_agent_pkg::*;
   import coralnpu_irq_agent_pkg::*;
-  import coralnpu_rvvi_agent_pkg::*;
-  import coralnpu_cosim_checker_pkg::*;
 
   //--------------------------------------------------------------------------
   // Parameters
@@ -62,10 +60,6 @@ module coralnpu_tb_top;
   ) slave_axi_if ( .clk(clk), .resetn(resetn) );
 
   coralnpu_irq_if irq_if ( .clk(clk), .resetn(resetn) );
-
-  virtual rvviTrace #(
-    .ILEN(32), .XLEN(32), .FLEN(32), .VLEN(128), .NHART(1), .RETIRE(8)
-  ) rvvi_vif;
 
 
   //--------------------------------------------------------------------------
@@ -293,9 +287,6 @@ module coralnpu_tb_top;
   // UVM Test Execution
   //--------------------------------------------------------------------------
   initial begin
-    // Assign virtual interface handle procedurally
-    rvvi_vif = u_dut.core.score.rvvi.rvviTraceBlackBox.rvvi;
-
     // Set virtual interfaces in the config_db for the agents/test
     uvm_config_db#(virtual coralnpu_axi_master_if.TB_MASTER_DRIVER)::set(null,
         "*.env.m_master_agent*", "vif", master_axi_if);
@@ -305,13 +296,6 @@ module coralnpu_tb_top;
         "*.env.m_irq_agent*", "vif", irq_if);
     uvm_config_db#(virtual coralnpu_irq_if.DUT_IRQ_PORT)::set(null,
         "*", "irq_vif", irq_if);
-
-    uvm_config_db#(virtual rvviTrace #(.ILEN(32), .XLEN(32), .FLEN(32),
-        .VLEN(128), .NHART(1), .RETIRE(8)))::set(null,
-        "*.env.m_cosim_checker*", "rvvi_vif", rvvi_vif);
-    uvm_config_db#(virtual rvviTrace #(.ILEN(32), .XLEN(32), .FLEN(32),
-        .VLEN(128), .NHART(1), .RETIRE(8)))::set(null,
-        "*.env.m_rvvi_agent*", "rvvi_vif", rvvi_vif);
 
     uvm_config_db#(time)::set(null, "*", "clk_period", CLK_PERIOD);
 

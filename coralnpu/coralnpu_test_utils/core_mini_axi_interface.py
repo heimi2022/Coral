@@ -17,6 +17,7 @@ import itertools
 import math
 import numpy as np
 import random
+from collections import namedtuple
 
 
 from cocotb.clock import Clock
@@ -87,6 +88,63 @@ def retirement_lane_indices(dut):
   if not count:
     raise ValueError("No ROB retirement ports found")
   return range(count)
+
+
+RetirementRecord = namedtuple("RetirementRecord", "valid pc inst trap compressed")
+
+
+class RetirementTrace:
+  """Reconstruct compressed retirements in the testbench, not in the DUT LROB.
+
+  Call sample() once every clock edge, starting before program dispatch. Only
+  PC/instruction identity is reconstructed; register results are not fabricated.
+  """
+
+  def __init__(self, dut):
+    self.dut = dut
+    self.lanes = retirement_lane_indices(dut)
+    self.dispatch_lanes = []
+    while hasattr(dut, f"io_debug_dispatch_{len(self.dispatch_lanes)}_instFire"):
+      self.dispatch_lanes.append(len(self.dispatch_lanes))
+    self.dispatched = {}
+
+  def _read(self, name):
+    return int(getattr(self.dut, name).value)
+
+  def _age(self, prefix):
+    return (self._read(prefix + "_position"), self._read(prefix + "_index"))
+
+  def sample(self):
+    if not self._read("io_aresetn"):
+      self.dispatched.clear()
+      return []
+    for lane in self.dispatch_lanes:
+      prefix = f"io_debug_dispatch_{lane}"
+      if self._read(prefix + "_instFire"):
+        age = self._age(prefix + "_robAge")
+        self.dispatched[age] = (self._read(prefix + "_instAddr"),
+                                self._read(prefix + "_instInst"))
+    records = []
+    trapped = False
+    for lane in self.lanes:
+      prefix = f"io_debug_rb_inst_{lane}"
+      if not self._read(prefix + "_valid"):
+        continue
+      age = self._age(prefix + "_bits_age")
+      compressed = self._read(prefix + "_bits_compressed")
+      if compressed:
+        assert age in self.dispatched, f"No dispatch record for compressed retirement {age}"
+        pc, inst = self.dispatched[age]
+      else:
+        pc = self._read(prefix + "_bits_pc")
+        inst = self._read(prefix + "_bits_inst")
+      self.dispatched.pop(age, None)
+      trap = self._read(prefix + "_bits_trap")
+      trapped |= bool(trap)
+      records.append((lane, RetirementRecord(True, pc, inst, trap, compressed)))
+    if trapped:
+      self.dispatched.clear()
+    return records
 
 
 def format_line_from_word(word, addr):

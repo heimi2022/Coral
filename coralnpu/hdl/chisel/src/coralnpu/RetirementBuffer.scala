@@ -1,17 +1,13 @@
-// Copyright 2025 Google LLC
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
+/*
+* 参考 CROB 实现
+* 论文假设寄存器重命名，压缩段回滚时主要恢复 RAT 映射；
+* 我们当前是执行结果直接写入标量寄存器堆，如果要回滚代价巨大
+* 回滚操作留到 后续 RAT 实现后 实现，则丧失了恢复能力
+*
+* 发现：我们实现 CROB 前 coral 似乎也是没有恢复能力的，因为它直接写架构寄存器：
+* 分支错误路径有一些专门保护：分支解析后，Core 会清空取指/译码缓冲，
+* 并屏蔽同周期来自更年轻流水 lane 的部分写回，这不是任意时延异常都能使用的恢复机制。
+*/
 package coralnpu
 
 import chisel3._
@@ -25,10 +21,10 @@ class RetirementBufferIO(p: Parameters) extends Bundle {
     val jalrTargets = Input(Vec(p.instructionLanes, UInt(32.W)))
     val jump = Input(Vec(p.instructionLanes, Bool()))
     val branch = Input(Vec(p.instructionLanes, Bool()))
-    // 按物理槽位查询仍在 ROB 中的指令 PC。
-    val pcQuery = Input(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+    // 按稳定的逻辑年龄查询仍在 ROB 中的指令 PC。
+    val pcQuery = Input(Valid(new RobAge(p)))
     val pcResponse = Output(Valid(UInt(32.W)))
-    val storeComplete = Input(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+    val storeComplete = Input(Valid(new RobAge(p)))
     val writeAddrScalar = Input(Vec(p.instructionLanes, new RegfileWriteAddrIO))
     val writeDataScalar = Input(Vec(p.instructionLanes + 2, Valid(new RegfileWriteDataIO)))
     val writeAddrFloat = Option.when(p.enableFloat)(Input(new RegfileWriteAddrIO))
@@ -36,9 +32,9 @@ class RetirementBufferIO(p: Parameters) extends Bundle {
     val writeAddrVector = Option.when(p.enableRvv)(Input(Vec(p.instructionLanes, new RegfileWriteAddrIO)))
     val writeDataVector = Option.when(p.enableRvv)(Input(Vec(p.instructionLanes, Valid(new VectorWriteDataIO(p)))))
     val fault = Input(Valid(new FaultManagerOutput))
-    // LSU 访存异常对应的 ROB 物理槽位；避免用 PC 匹配相同动态指令。
-    val memoryFaultIndex = Input(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
-    val nSpace = Output(UInt(32.W))
+    // LSU 访存异常携带逻辑年龄，避免用 PC 匹配相同动态指令。
+    val memoryFaultAge = Input(Valid(new RobAge(p)))
+    val nSpace = Output(UInt(log2Ceil(p.lrobInstructionCapacity + 1).W))
     val nRetired = Output(UInt(log2Ceil(p.retirementBufferSize + 1).W))
     val empty = Output(Bool())
     val trapPending = Output(Bool())
@@ -84,33 +80,50 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
 
     val storeComplete = Pipe(io.storeComplete)
 
-    val bufferSize = p.retirementBufferSize
+    val bufferSize = p.probSize
     assert(bufferSize >= p.instructionLanes)
     assert(bufferSize >= io.writeDataScalar.length)
     val retirementWidth = math.min(p.retirementLanes, bufferSize)
-    require(retirementWidth > 0)
-    require(!p.useRetirementBuffer || retirementWidth <= p.rvviTraceDepth)
-    val pointerWidth = math.max(1, log2Ceil(bufferSize))
-    // 指令与完成状态始终按物理槽位保存；只有退休端选择最老的 retirementWidth 项。
-    val instructionBuffer = RegInit(VecInit.fill(bufferSize)(0.U.asTypeOf(new Instruction)))
-    val enqPtr = RegInit(0.U(pointerWidth.W))
-    val deqPtr = RegInit(0.U(pointerWidth.W))
-    val enqPosition = RegInit(false.B)
-    val nEnqueued = RegInit(0.U(log2Ceil(bufferSize + 1).W))
+    require(retirementWidth >= p.probSegmentSize,
+        "Retirement width must allow an entire compressed segment to retire")
+    require(p.probSize == p.probSegmentCount * p.probSegmentSize)
 
-    // 读写指针之间的槽位有效；指针相等时，由数量区分空与满。
-    def occupied(index: UInt): Bool = Mux(deqPtr === enqPtr,
-        nEnqueued =/= 0.U,
-        Mux(deqPtr < enqPtr,
-            index >= deqPtr && index < enqPtr,
-            index >= deqPtr || index < enqPtr))
-    val slotValid = VecInit((0 until bufferSize).map(i => occupied(i.U)))
-    val queryIndex = io.pcQuery.bits
-    io.pcResponse.valid := io.pcQuery.valid
-    io.pcResponse.bits := instructionBuffer(queryIndex).addr
+    // PROB 保存指令本体；逻辑队首/队尾在 256-entry 年龄窗口中推进。
+    val instructionBuffer = RegInit(VecInit.fill(bufferSize)(0.U.asTypeOf(new Instruction)))
+    val slotValid = RegInit(VecInit.fill(bufferSize)(false.B))
+    val enqAge = RegInit(0.U.asTypeOf(new RobAge(p)))
+    val deqAge = RegInit(0.U.asTypeOf(new RobAge(p)))
+    val nEnqueued = RegInit(0.U(log2Ceil(p.lrobInstructionCapacity + 1).W))
+
+    // LROB 只保留 V / C / SID，不复制 PROB 的逐条 PC、指令或结果。
+    val lrobSid = RegInit(VecInit.fill(p.lrobSize)(0.U(p.probSidWidth.W)))
+    val lrobValid = RegInit(VecInit.fill(p.lrobSize)(false.B))
+    val lrobCompressed = RegInit(VecInit.fill(p.lrobSize)(false.B))
+    val allSidsFree = ((BigInt(1) << p.probSegmentCount) - 1).U(p.probSegmentCount.W)
+    val sflFree = RegInit(allSidsFree)
+
+    def ageIsMapped(age: RobAge): Bool = {
+        val logicalSegment = RobAge.lrobIndex(age, p)
+        val expectedPosition = RobAge.lrobPosition(
+            logicalSegment, RobAge.lrobIndex(deqAge, p), deqAge.position)
+        lrobValid(logicalSegment) && age.position === expectedPosition
+    }
+
+    def ageIsUncompressed(age: RobAge): Bool =
+        ageIsMapped(age) && !lrobCompressed(RobAge.lrobIndex(age, p))
+
+    def ageToProbIndex(age: RobAge): UInt = {
+        val logicalSegment = RobAge.lrobIndex(age, p)
+        RobAge.probIndex(lrobSid(logicalSegment), age, p)
+    }
+
+    val queryProbIndex = ageToProbIndex(io.pcQuery.bits)
+    val queryMapped = io.pcQuery.valid && ageIsUncompressed(io.pcQuery.bits) &&
+        slotValid(queryProbIndex)
+    io.pcResponse.valid := queryMapped
+    io.pcResponse.bits := Mux(queryMapped, instructionBuffer(queryProbIndex).addr, 0.U)
     val allocAgeBase = Wire(new RobAge(p))
-    allocAgeBase.position := enqPosition
-    allocAgeBase.index := enqPtr
+    allocAgeBase := enqAge
     for (i <- 0 until p.instructionLanes) {
         io.allocAge(i) := RobAge.advance(allocAgeBase, i.U, p)
     }
@@ -271,12 +284,36 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
 
     val instsWithWriteFired = PopCount(io.inst.map(_.fire))
     val enqCount = instsWithWriteFired +& (decodeFaultValid || noFire0Fault)
-    io.nSpace := bufferSize.U - nEnqueued
+    val tailLogicalSegment = RobAge.lrobIndex(enqAge, p)
+    val tailOffset = RobAge.probOffset(enqAge, p)
+    val tailAtSegmentStart = tailOffset === 0.U
+    val tailSegmentMapped = lrobValid(tailLogicalSegment)
+    val sidAvailable = sflFree.orR
+    val segmentSlotsLeft = Mux(tailAtSegmentStart, p.probSegmentSize.U,
+        p.probSegmentSize.U - tailOffset)
+    val physicalSlotsLeft = bufferSize.U - PopCount(slotValid)
+    val logicalSlotsLeft = p.lrobInstructionCapacity.U - nEnqueued
+    val canAllocateTailSegment = Mux(tailAtSegmentStart,
+        sidAvailable && !tailSegmentMapped, tailSegmentMapped && !lrobCompressed(tailLogicalSegment))
+    val allocSlotsLeft = Mux(segmentSlotsLeft < physicalSlotsLeft,
+        segmentSlotsLeft, physicalSlotsLeft)
+    io.nSpace := Mux(canAllocateTailSegment,
+        Mux(logicalSlotsLeft < allocSlotsLeft, logicalSlotsLeft, allocSlotsLeft), 0.U)
     // 只解码实际 Dispatch lane 的写位置，不再将整组宽 payload 旋转到写指针。
-    val tailSelect = UIntToOH(enqPtr, bufferSize)
+    val selectedSid = PriorityEncoder(sflFree)
+    val tailSid = Mux(tailAtSegmentStart, selectedSid, lrobSid(tailLogicalSegment))
+    val enqProbIndices = VecInit((0 until p.instructionLanes).map { lane =>
+        val offset = tailOffset + lane.U
+        RobAge.probIndex(tailSid, WireInit({
+            val age = Wire(new RobAge(p))
+            age.position := enqAge.position
+            age.index := Cat(tailLogicalSegment, offset(p.probOffsetWidth - 1, 0))
+            age
+        }), p)
+    })
     val enqHits = (0 until bufferSize).map { i =>
         VecInit((0 until p.instructionLanes).map(k =>
-            k.U < enqCount && tailSelect((i - k + bufferSize) % bufferSize)))
+            k.U < enqCount && enqProbIndices(k) === i.U))
     }
 
     class InstructionUpdate extends Bundle {
@@ -294,10 +331,9 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     val dataWidth = if (mini) 0 else (if (p.enableRvv) p.lsuDataBits else 32)
     val resultBuffer = RegInit(VecInit(Seq.fill(bufferSize)(MakeInvalid(new InstructionUpdate))))
 
-    // 用读写指针判断完成通知指向的槽位是否仍被占用；指针相等时由数量区分空/满。
-    val storeCompleteIndex = storeComplete.bits
-    val storeCompleteMatches = storeComplete.valid &&
-        storeCompleteIndex < bufferSize.U && occupied(storeCompleteIndex)
+    val storeCompleteIndex = ageToProbIndex(storeComplete.bits)
+    val storeCompleteMatches = storeComplete.valid && ageIsUncompressed(storeComplete.bits) &&
+        slotValid(storeCompleteIndex)
     val storeDonePhysical = UIntToOH(storeCompleteIndex, bufferSize) &
         Fill(bufferSize, storeCompleteMatches)
 
@@ -308,22 +344,27 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     val vectorAccumulatorNext = Option.when(!mini && p.enableRvv)(
         Wire(Vec(bufferSize, Vec(8, Valid(new VectorWrite))))
     )
-    // 完成比较和更新直接使用物理槽位下标。
+    // 完成先通过逻辑年龄映射到 PROB，再按物理槽位更新。
     val resultUpdate = Wire(Vec(bufferSize, Valid(new InstructionUpdate)))
     val lane0LinkOk = (io.inst(0).bits.addr === regLastTarget) ||
         (regLastIsBranch && io.inst(0).bits.addr === regLastAddr + 4.U)
     val faultLinkOk = (io.fault.bits.mepc === regLastTarget) ||
         (regLastIsBranch && io.fault.bits.mepc === regLastAddr + 4.U)
-    // 矩阵完成前不会退休或复用物理槽位，直接按返回 index 更新，无需搜索 PC。
+    // 矩阵完成年龄映射到 PROB；完成前该逻辑段保持有效，因此无需 PC 搜索。
     val matrixDoneEntries = io.matrixComplete.map { completions =>
         completions.map { completion =>
-            Mux(completion.valid, UIntToOH(completion.bits.index, bufferSize),
+            val probIndex = ageToProbIndex(completion.bits)
+            val mapped = completion.valid && ageIsUncompressed(completion.bits) &&
+                slotValid(probIndex)
+            Mux(mapped, UIntToOH(probIndex, bufferSize),
                 0.U(bufferSize.W))
         }.reduce(_ | _)
     }.getOrElse(0.U(bufferSize.W))
 
-    // The TMA entry remains occupied until this completion is accepted.
-    val tmaCompleteIndex = io.tmaComplete.bits.robAge.index
+    val tmaCompleteAge = io.tmaComplete.bits.robAge
+    val tmaCompleteIndex = ageToProbIndex(tmaCompleteAge)
+    val tmaCompleteMapped = io.tmaComplete.valid && ageIsUncompressed(tmaCompleteAge) &&
+        slotValid(tmaCompleteIndex)
 
     for (i <- 0 until bufferSize) {
         val bufferEntry = instructionBuffer(i)
@@ -343,14 +384,14 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         val nonWritingInstr = (bufferEntry.idx === noWriteRegIdx) &&
             !bufferEntry.isMatrix && !bufferEntry.isTma
         val matrixDone = matrixDoneEntries(i)
-        val tmaDone = io.tmaComplete.valid && tmaCompleteIndex === i.U && bufferEntry.isTma
+        val tmaDone = tmaCompleteMapped && tmaCompleteIndex === i.U && bufferEntry.isTma
         val storeInstr = bufferEntry.idx === storeRegIdx
         // The entry is active if it's validly enqueued.
         val validBufferEntry = slotValid(i)
-        // LSU 访存异常直接按物理槽位命中；其它异常继续按 PC 定位。
-        val indexedFault = io.memoryFaultIndex.valid && validBufferEntry &&
-            (io.memoryFaultIndex.bits === i.U)
-        val pcFault = io.fault.valid && !io.memoryFaultIndex.valid &&
+        val memoryFaultIndex = ageToProbIndex(io.memoryFaultAge.bits)
+        val indexedFault = io.memoryFaultAge.valid && ageIsUncompressed(io.memoryFaultAge.bits) &&
+            validBufferEntry && (memoryFaultIndex === i.U)
+        val pcFault = io.fault.valid && !io.memoryFaultAge.valid &&
             (bufferEntry.addr === faultPc)
         val faultingInstr = indexedFault || pcFault
 
@@ -410,12 +451,31 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
             )
         val isControlFlow = bufferEntry.isControlFlow
         val isBranch = bufferEntry.isBranch
-        // 程序顺序相邻项总在相邻物理槽位，最后一槽静态连回槽位 0。
-        // 即使 ROB 已满，队尾也不能把回绕后的队首误当成自己的后继。
-        val nextIndex = (i + 1) % bufferSize
-        val nextValid = validBufferEntry && slotValid(nextIndex) && nextIndex.U =/= enqPtr
+        // 先从物理 SID 反查逻辑段，再按逻辑年龄寻找后继；PROB 段可不连续。
+        val physicalSid = (i / p.probSegmentSize).U(p.probSidWidth.W)
+        val physicalOffset = (i % p.probSegmentSize).U(p.probOffsetWidth.W)
+        val matchingLrob = VecInit((0 until p.lrobSize).map(j =>
+            lrobValid(j) && !lrobCompressed(j) && lrobSid(j) === physicalSid))
+        val hasLogicalSegment = matchingLrob.asUInt.orR
+        val entryLogicalSegment = PriorityEncoder(matchingLrob)
+        val successorOffset = physicalOffset + 1.U
+        val successorSegment = Mux(physicalOffset === (p.probSegmentSize - 1).U,
+            Mux(entryLogicalSegment === (p.lrobSize - 1).U, 0.U, entryLogicalSegment + 1.U),
+            entryLogicalSegment)
+        val successorLrobValid = lrobValid(successorSegment) && !lrobCompressed(successorSegment)
+        val successorSid = lrobSid(successorSegment)
+        val successorProbOffset = Mux(physicalOffset === (p.probSegmentSize - 1).U,
+            0.U, successorOffset)
+        val nextIndex = Cat(successorSid, successorProbOffset)
+        val entryAge = Wire(new RobAge(p))
+        entryAge.index := Cat(entryLogicalSegment, physicalOffset)
+        entryAge.position := RobAge.lrobPosition(entryLogicalSegment,
+            RobAge.lrobIndex(deqAge, p), deqAge.position)
+        val successorAge = RobAge.advance(entryAge, 1.U, p)
+        val nextValid = validBufferEntry && hasLogicalSegment && successorLrobValid &&
+            ageIsUncompressed(successorAge) && slotValid(nextIndex)
         val nextAddr = instructionBuffer(nextIndex).addr
-        val nextAddrValid = nextValid || noFire0Fault || io.inst(0).valid
+        val nextAddrValid = nextValid || noFire0Fault || (io.inst(0).valid && !enqHits(i).asUInt.orR)
 
         val fallthrough = bufferEntry.addr + 4.U
 
@@ -444,7 +504,7 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         val prevCfDone = resultBuffer(i).valid && resultBuffer(i).bits.cfDone
 
         // 只有有效物理槽位才接受新的完成与控制流状态。
-        val newCfDone = validBufferEntry && cfReady
+        val newCfDone = validBufferEntry && !prevCfDone && cfReady
         val isMpause = bufferEntry.isMpause
         val currentTrap = resultBuffer(i).bits.trap || faultingInstr || (validBufferEntry && bufferEntry.trap) || (validBufferEntry && isControlFlow && newCfDone && (!cfMatch || noFire0Fault) && !isMpause)
 
@@ -458,6 +518,9 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
         resultUpdate(i).bits.cfDone := currentCfDone
         resultUpdate(i).bits.result := 0.U
         resultUpdate(i).bits.trap := currentTrap
+        when(matrixDone) {
+            assert(resultUpdate(i).valid && resultUpdate(i).bits.cfDone)
+        }
 
         if (!mini) {
         // Select the actual data from the winning write port.
@@ -483,16 +546,33 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     }
 
     // 只有退休窗口按程序顺序读取；完成更新与向量累积不经过这些选择器。
-    val headSelect = UIntToOH(deqPtr, bufferSize)
-    // 读指针只译码一次；每个退休 lane 的 one-hot 选择通过固定连线偏移生成。
-    // Scala 中的取模均作用于常量，不生成加法器、取模器或动态旋转网络。
+    val retireAges = VecInit((0 until retirementWidth).map(lane =>
+        RobAge.advance(deqAge, lane.U, p)))
+    val retireLogicalSegments = VecInit(retireAges.map(RobAge.lrobIndex(_, p)))
+    val retireProbIndices = VecInit((0 until retirementWidth).map(lane =>
+        ageToProbIndex(retireAges(lane))))
+    val retireCompressed = VecInit((0 until retirementWidth).map(lane =>
+        ageIsMapped(retireAges(lane)) && lrobCompressed(retireLogicalSegments(lane))))
+    val retireMapped = VecInit((0 until retirementWidth).map(lane =>
+        ageIsMapped(retireAges(lane)) &&
+            (retireCompressed(lane) || slotValid(retireProbIndices(lane)))))
     val retireSelects = (0 until retirementWidth).map { lane =>
         VecInit((0 until bufferSize).map(slot =>
-            headSelect((slot - lane + bufferSize) % bufferSize)))
+            retireMapped(lane) && !retireCompressed(lane) &&
+                retireProbIndices(lane) === slot.U))
     }
     val retireInstructions = VecInit(retireSelects.map(select =>
         Mux1H(select, instructionBuffer)))
-    val retireResults = VecInit(retireSelects.map(select => Mux1H(select, resultUpdate)))
+    val retireResults = VecInit((0 until retirementWidth).map(lane => {
+        val compressedResult = Wire(Valid(new InstructionUpdate))
+        compressedResult.valid := true.B
+        compressedResult.bits.result := 0.U
+        compressedResult.bits.trap := false.B
+        compressedResult.bits.cfDone := true.B
+        Mux(retireCompressed(lane),
+            compressedResult,
+            Mux1H(retireSelects(lane), resultUpdate))
+    }))
     val hasTrap = (0 until bufferSize).map(i =>
         slotValid(i) && resultUpdate(i).valid && resultUpdate(i).bits.trap).reduce(_ || _)
     val trapDetected = VecInit((0 until retirementWidth).map(i =>
@@ -504,29 +584,103 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     // +& 保留进位，窗口最后一项发生异常时 limit 仍能表示 retirementWidth。
     val limit = firstTrapIdx +& 1.U
     val trapReadyToRetire = trapDetected.asUInt.orR && (limit <= countValid)
-    val deqReady = Mux(trapReadyToRetire, limit, countValid)
+    val candidateRetireCount = Mux(trapReadyToRetire, limit, countValid)
+    val retireEndAge = RobAge.advance(deqAge, candidateRetireCount, p)
+    // 窗口不能只覆盖压缩段的一部分：整个段必须在同一拍原子退休。
+    val retireEndInsideCompressed = ageIsMapped(retireEndAge) &&
+        lrobCompressed(RobAge.lrobIndex(retireEndAge, p)) &&
+        RobAge.probOffset(retireEndAge, p) =/= 0.U
+    val deqReady = Mux(retireEndInsideCompressed,
+        candidateRetireCount - RobAge.probOffset(retireEndAge, p), candidateRetireCount)
 
     val trapRetired = trapReadyToRetire
     val retiringSlots = retireSelects.zipWithIndex.map { case (select, lane) =>
         select.asUInt & Fill(bufferSize, lane.U < deqReady)
-    }.reduce(_ | _)
+    }.reduce((a: UInt, b: UInt) => a | b)
 
-    val nextAllocAge = RobAge.advance(allocAgeBase, enqCount, p)
+    val retiredLrobSegments = Wire(Vec(p.lrobSize, Bool()))
+    for (segment <- 0 until p.lrobSize) {
+        retiredLrobSegments(segment) := (0 until retirementWidth).map(lane =>
+            lane.U < deqReady && RobAge.lrobIndex(retireAges(lane), p) === segment.U &&
+                RobAge.probOffset(retireAges(lane), p) === (p.probSegmentSize - 1).U
+        ).reduce((a: Bool, b: Bool) => a || b)
+    }
+    val releasedSidMask = (0 until p.lrobSize).map(segment =>
+        Mux(retiredLrobSegments(segment) && lrobValid(segment) && !lrobCompressed(segment),
+            UIntToOH(lrobSid(segment), p.probSegmentCount), 0.U(p.probSegmentCount.W))
+    ).reduce(_ | _)
+    val allocatesSegment = enqCount =/= 0.U && tailAtSegmentStart
+    val allocatedSidMask = Mux(allocatesSegment,
+        UIntToOH(selectedSid, p.probSegmentCount), 0.U(p.probSegmentCount.W))
+
+    // 只有完整、全部完成且控制流已解析的逻辑段才能压缩并归还物理 SID。
+    val probCompressible = VecInit((0 until p.probSegmentCount).map(sid =>
+        (0 until p.probSegmentSize).map(offset => {
+            val slot = sid * p.probSegmentSize + offset
+            // ECALL 单独退休；压缩段退休时可直接按整段指令数更新 minstret。
+            slotValid(slot) && !instructionBuffer(slot).isEcall && resultUpdate(slot).valid &&
+                resultUpdate(slot).bits.cfDone && !resultUpdate(slot).bits.trap
+        }).reduce(_ && _)))
+    val compressSegment = Wire(Vec(p.lrobSize, Bool()))
+    val compressSidMask = (0 until p.lrobSize).map { segment =>
+        val sid = lrobSid(segment)
+        val headIsPartialSegment = RobAge.lrobIndex(deqAge, p) === segment.U &&
+            RobAge.probOffset(deqAge, p) =/= 0.U
+        val retiringFromSegment = (0 until retirementWidth).map(lane =>
+            lane.U < deqReady && retireLogicalSegments(lane) === segment.U).reduce(_ || _)
+        compressSegment(segment) := lrobValid(segment) && !lrobCompressed(segment) &&
+            probCompressible(sid) &&
+            !headIsPartialSegment && !retiringFromSegment
+        Mux(compressSegment(segment), UIntToOH(sid, p.probSegmentCount),
+            0.U(p.probSegmentCount.W))
+    }.reduce(_ | _)
+    val compressPhysicalSlots = VecInit((0 until bufferSize).map { slot =>
+        val slotSid = (slot / p.probSegmentSize).U(p.probSidWidth.W)
+        val selectedForCompression = (0 until p.lrobSize).map(segment =>
+            compressSegment(segment) && lrobSid(segment) === slotSid)
+            .reduce((a: Bool, b: Bool) => a || b)
+        selectedForCompression && slotValid(slot)
+    })
+
+    val nextAllocAge = RobAge.advance(enqAge, enqCount, p)
     when(trapRetired) {
-        enqPtr := 0.U
-        enqPosition := false.B
-        deqPtr := 0.U
+        enqAge := 0.U.asTypeOf(new RobAge(p))
+        deqAge := 0.U.asTypeOf(new RobAge(p))
         nEnqueued := 0.U
+        sflFree := allSidsFree
+        lrobValid := VecInit.fill(p.lrobSize)(false.B)
+        lrobCompressed := VecInit.fill(p.lrobSize)(false.B)
     }.otherwise {
-        enqPtr := nextAllocAge.index
-        enqPosition := nextAllocAge.position
-        deqPtr := CircularBufferMulti.advance(deqPtr, deqReady, bufferSize)
+        enqAge := nextAllocAge
+        deqAge := RobAge.advance(deqAge, deqReady, p)
         nEnqueued := nEnqueued + enqCount - deqReady
+        sflFree := (sflFree | releasedSidMask | compressSidMask) & ~allocatedSidMask
+        when(allocatesSegment) {
+            lrobSid(tailLogicalSegment) := selectedSid
+            lrobValid(tailLogicalSegment) := true.B
+            lrobCompressed(tailLogicalSegment) := false.B
+        }
+        for (segment <- 0 until p.lrobSize) {
+            when(compressSegment(segment)) {
+                lrobCompressed(segment) := true.B
+            }
+            when(retiredLrobSegments(segment)) {
+                lrobValid(segment) := false.B
+                lrobCompressed(segment) := false.B
+            }
+        }
     }
     assert(enqCount <= p.instructionLanes.U)
-    assert(enqCount <= bufferSize.U - nEnqueued)
+    assert(enqCount <= io.nSpace)
     assert(deqReady <= nEnqueued)
-    assert(enqPtr < bufferSize.U && deqPtr < bufferSize.U)
+    assert(nEnqueued <= p.lrobInstructionCapacity.U)
+    assert(nEnqueued === PopCount(slotValid) +& (PopCount(lrobCompressed) << p.probOffsetWidth))
+    for (sid <- 0 until p.probSegmentCount) {
+        val owners = VecInit((0 until p.lrobSize).map(segment =>
+            lrobValid(segment) && !lrobCompressed(segment) && lrobSid(segment) === sid.U))
+        assert(PopCount(owners) <= 1.U)
+        assert(sflFree(sid) === !owners.asUInt.orR)
+    }
 
     for (x <- 0 until bufferSize) {
         val isEnqueuing = enqHits(x).asUInt.orR
@@ -534,16 +688,22 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
             instructionBuffer(x) := Mux1H(enqHits(x), insts)
         }
 
-        // 状态直接写回原物理槽位；释放或重新分配时清空，不旋转、不压缩。
-        when(trapRetired || isEnqueuing || retiringSlots(x) || !slotValid(x)) {
+        when(trapRetired || isEnqueuing || retiringSlots(x) ||
+            compressPhysicalSlots(x) || !slotValid(x)) {
             resultBuffer(x) := MakeInvalid(new InstructionUpdate)
         }.otherwise {
             resultBuffer(x) := resultUpdate(x)
         }
 
+        when(trapRetired || retiringSlots(x) || compressPhysicalSlots(x)) {
+            slotValid(x) := false.B
+        }.elsewhen(isEnqueuing) {
+            slotValid(x) := true.B
+        }
+
         if (!mini && p.enableRvv) {
             // 累积数据只在 flush 或槽位重新分配时清空，避免退休控制扇出到整组向量数据。
-            when(trapRetired || isEnqueuing) {
+            when(trapRetired || isEnqueuing || compressPhysicalSlots(x)) {
                 vectorWriteAccumulator.get(x) := 0.U.asTypeOf(vectorWriteAccumulator.get(x))
             }.otherwise {
                 vectorWriteAccumulator.get(x) := vectorAccumulatorNext.get(x)
@@ -552,25 +712,26 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     }
 
     val retiredEcalls = PopCount(VecInit((0 until retirementWidth).map(i =>
-        i.U < deqReady && retireInstructions(i).isEcall)).asUInt)
+        i.U < deqReady && retireInstructions(i).isEcall)))
     // Register the retirement count at its producer.  The CSR performance
     // counter consumes this value in the following cycle, avoiding a long
     // retirement-control path into the CSR counter clock enable.
     io.nRetired := RegNext(deqReady - retiredEcalls, 0.U)
     io.trapPending := RegNext(hasTrap && !trapRetired, false.B)
 
-    for (i <- 0 until bufferSize) {
-        // 保留外部调试接口的宽度；退休窗口之外恒无效，不生成宽 payload 的读取选择器。
+    for (i <- 0 until p.retirementLanes) {
         if (i < retirementWidth) {
             val valid = i.U < deqReady
             val entry = retireInstructions(i)
             val result = retireResults(i)
             val allowDebug = result.bits.trap && entry.isControlFlow && noFire0Fault
             io.debug.inst(i).valid := valid
+            io.debug.inst(i).bits.age := retireAges(i)
+            io.debug.inst(i).bits.compressed := retireCompressed(i)
             io.debug.inst(i).bits.pc := MuxOR(valid, entry.addr)
             io.debug.inst(i).bits.inst := MuxOR(valid && !mini.B, entry.inst)
             io.debug.inst(i).bits.data := MuxOR(valid && !mini.B, result.bits.result)
-            io.debug.inst(i).bits.idx := MuxOR(valid,
+            io.debug.inst(i).bits.idx := MuxOR(valid && !retireCompressed(i),
                 Mux(result.bits.trap && !allowDebug, noWriteRegIdx, entry.idx))
             io.debug.inst(i).bits.trap := MuxOR(valid, result.bits.trap)
             if (!mini && p.enableRvv) {

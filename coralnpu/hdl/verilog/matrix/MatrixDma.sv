@@ -1,5 +1,5 @@
 module MatrixDma #(
-    parameter int ROB_AGE_W = 7,
+    parameter int ROB_AGE_W = 9,
     parameter int AXI_DATA_W = 512,
     parameter int REG_IDX_W  = 2,
     parameter logic [20:0] DTCM_BASE = 21'h010000

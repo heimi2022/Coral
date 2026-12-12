@@ -132,6 +132,11 @@ void CoreMiniAxi_tb::Connect() {
   core_->io_debug_dispatch_1_instFire(debug_io_.dispatch_1_instFire);
   core_->io_debug_dispatch_2_instFire(debug_io_.dispatch_2_instFire);
   core_->io_debug_dispatch_3_instFire(debug_io_.dispatch_3_instFire);
+#define BIND_DISPATCH_AGE(x) \
+  core_->io_debug_dispatch_##x##_robAge_index(debug_io_.dispatch_robAge_index[x]); \
+  core_->io_debug_dispatch_##x##_robAge_position(debug_io_.dispatch_robAge_position[x]);
+  REPEAT(BIND_DISPATCH_AGE, KP_instructionLanes);
+#undef BIND_DISPATCH_AGE
   core_->io_debug_dispatch_0_instAddr(debug_io_.dispatch_0_instAddr);
   core_->io_debug_dispatch_1_instAddr(debug_io_.dispatch_1_instAddr);
   core_->io_debug_dispatch_2_instAddr(debug_io_.dispatch_2_instAddr);
@@ -189,13 +194,16 @@ void CoreMiniAxi_tb::Connect() {
 #endif
 #define BIND_RB_DEBUG_IO(x) \
   core_->io_debug_rb_inst_##x##_valid(debug_io_.rb_inst_##x##_valid); \
+  core_->io_debug_rb_inst_##x##_bits_age_index(debug_io_.rb_inst_##x##_bits_age_index); \
+  core_->io_debug_rb_inst_##x##_bits_age_position(debug_io_.rb_inst_##x##_bits_age_position); \
+  core_->io_debug_rb_inst_##x##_bits_compressed(debug_io_.rb_inst_##x##_bits_compressed); \
   core_->io_debug_rb_inst_##x##_bits_pc(debug_io_.rb_inst_##x##_bits_pc); \
   core_->io_debug_rb_inst_##x##_bits_inst(debug_io_.rb_inst_##x##_bits_inst); \
   core_->io_debug_rb_inst_##x##_bits_idx(debug_io_.rb_inst_##x##_bits_idx); \
   core_->io_debug_rb_inst_##x##_bits_data(debug_io_.rb_inst_##x##_bits_data); \
   core_->io_debug_rb_inst_##x##_bits_trap(debug_io_.rb_inst_##x##_bits_trap); \
   BIND_RB_DEBUG_IO_VECS_8(x)
-  REPEAT(BIND_RB_DEBUG_IO, KP_retirementBufferSize);
+  REPEAT(BIND_RB_DEBUG_IO, KP_retirementLanes);
 #undef BIND_RB_DEBUG_IO
 #undef BIND_RB_DEBUG_IO_VECS_8
 #undef BIND_RB_DEBUG_IO_VEC
@@ -426,6 +434,7 @@ absl::Status CoreMiniAxi_tb::CheckStatusAsync() {
 }
 
 void CoreMiniAxi_tb::TraceInstructions() {
+  static bool warned_compressed_trace = false;
 #define TRACE_INSTRUCTION(x) do { \
   uint32_t pc, inst, idx; \
   pc = debug_io_.rb_inst_##x##_bits_pc.read().get_word(0); \
@@ -433,6 +442,13 @@ void CoreMiniAxi_tb::TraceInstructions() {
   idx = debug_io_.rb_inst_##x##_bits_idx.read().get_word(0); \
   bool trap = debug_io_.rb_inst_##x##_bits_trap.read(); \
   if (debug_io_.rb_inst_##x##_valid.read()) { \
+    if (debug_io_.rb_inst_##x##_bits_compressed.read()) { \
+      if (!warned_compressed_trace) { \
+        printf("WARNING: instruction data trace omits compressed CROB retirements.\n"); \
+        warned_compressed_trace = true; \
+      } \
+      break; \
+    } \
     auto data = debug_io_.rb_inst_##x##_bits_data.read(); \
     std::vector<uint8_t> data_vec(data.length() / 8); \
     int num_words = data.length() / 32; \
@@ -446,7 +462,7 @@ void CoreMiniAxi_tb::TraceInstructions() {
     tracer_.TraceInstructionRaw(pc, inst, idx, data_vec, trap); \
   } \
 } while (0);
-REPEAT(TRACE_INSTRUCTION, KP_retirementBufferSize);
+REPEAT(TRACE_INSTRUCTION, KP_retirementLanes);
 #undef TRACE_INSTRUCTION
 }
 

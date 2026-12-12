@@ -5,7 +5,7 @@ import chisel3.util._
 import common._
 import coralnpu.matrix.{MatrixMemOp, MatrixMemShape}
 
-// 标量访存范围：按操作码确定 1/2/4B，范围端点均为包含式。
+// 标量访存范围：按操作码确定 1/2/4B，统一使用左闭右开区间。
 object ScalarMemoryOrderRange {
     def apply(uop: LsuUOp, p: Parameters): MemoryOrderRequest = {
         val request = Wire(new MemoryOrderRequest(p))
@@ -16,12 +16,13 @@ object ScalarMemoryOrderRange {
         ))
         // 软件约束保证有效访存包络不跨越 Tracker 的本地地址空间。
         val scalarStart = uop.addr(addressBits - 1, 0)
-        val scalarEnd = scalarStart + (scalarBytes - 1.U)
+        val scalarEnd = scalarStart +& scalarBytes
 
         request.robAge := uop.robAge
         request.isStore := uop.store
+        request.isMatrixCStore := false.B
         request.hasAccess := true.B
-        request.addressKnown := true.B
+        request.addressKnown := scalarEnd <= (BigInt(1) << addressBits).U
         request.rangeStart := scalarStart
         request.rangeEnd := scalarEnd
         request.secondaryValid := false.B
@@ -63,32 +64,33 @@ object VectorMemoryOrderRange {
         val contiguousSpanBytes = Mux(uop.maskOperation.getOrElse(false.B), maskBytes,
             unitSpanBytes)
         val rangeOffset = Mux(isStrided, stridedSpanBytes.pad(addressBits),
-            (contiguousSpanBytes - 1.U).pad(addressBits))
+            contiguousSpanBytes.pad(addressBits))
         val vectorStart = uop.addr(addressBits - 1, 0)
         // 保留进位检测本地地址空间溢出，不能把回绕后的终点作为可信范围。
         val vectorEndWithCarry = vectorStart +& rangeOffset
-        val vectorEnd = vectorEndWithCarry(addressBits - 1, 0)
 
         val hasSemanticAccess = uop.wholeRegister.getOrElse(false.B) || vl =/= 0.U
         // Indexed、whole-register 及不满足跨步约束的操作按未知地址检查。
         val vectorRangeKnown = !isIndexed &&
             !uop.wholeRegister.getOrElse(false.B) &&
-            (!isStrided || stridedRangeKnown) && !vectorEndWithCarry(addressBits)
+            (!isStrided || stridedRangeKnown) &&
+            vectorEndWithCarry <= (BigInt(1) << addressBits).U
 
         request.robAge := uop.robAge
         request.isStore := uop.store
+        request.isMatrixCStore := false.B
         request.hasAccess := hasSemanticAccess
         request.addressKnown := !hasSemanticAccess || vectorRangeKnown
-        // Tracker 使用当前本地内存映射的地址位宽，范围端点均为包含式。
+        // 终点本身不属于访问范围；恰好到达地址空间上界时也不截断进位。
         request.rangeStart := vectorStart
-        request.rangeEnd := Mux(hasSemanticAccess, vectorEnd, vectorStart)
+        request.rangeEnd := Mux(hasSemanticAccess, vectorEndWithCarry, vectorStart)
         request.secondaryValid := false.B
         request.secondaryLine := 0.U
         request
     }
 }
 
-// Matrix ranges include the next row's start address as a conservative endpoint.
+// Matrix ranges stop before the next row's start, retaining a conservative envelope.
 object MatrixMemoryOrderRange {
     def apply(entry: MemoryIssueEntry, p: Parameters): MemoryOrderRequest = {
         val request = Wire(new MemoryOrderRequest(p))
@@ -102,17 +104,20 @@ object MatrixMemoryOrderRange {
         val rows = Mux(matrixOp === MatrixMemOp.ST_CT, shape.cols, shape.rows)
         val stride = entry.data(15, 0)            // 16 bits, unsigned
         val spanProduct = rows * stride          // 24 bits
-        val span = spanProduct(addressBits - 1, 0)
-        // Software guarantees stride >= rowBytes and that this conservative
-        // endpoint fits the local address space. Truncate before the adder.
-        val rangeEnd = entry.addr + span
+        val span = spanProduct(MemoryOrderTracker.EndBits - 1, 0)
+        // 保留进位；软件仍需保证 stride >= rowBytes。超界包络按未知范围检查。
+        val rangeEndWithCarry = entry.addr +& span
+        val rangeKnown = !spanProduct(spanProduct.getWidth - 1,
+            MemoryOrderTracker.EndBits).orR && span =/= 0.U &&
+            rangeEndWithCarry <= (BigInt(1) << addressBits).U
 
         request.robAge := entry.robAge
         request.isStore := entry.store
+        request.isMatrixCStore := matrixOp.isOneOf(MatrixMemOp.ST_C, MatrixMemOp.ST_CT)
         request.hasAccess := true.B
-        request.addressKnown := true.B
+        request.addressKnown := rangeKnown
         request.rangeStart := entry.addr
-        request.rangeEnd := rangeEnd
+        request.rangeEnd := rangeEndWithCarry(MemoryOrderTracker.EndBits - 1, 0)
         request.secondaryValid := false.B
         request.secondaryLine := 0.U
         request
@@ -129,16 +134,18 @@ object TmaMemoryOrderRange {
         val rows = entry.data(19, 10)
         val spanLines = rows * strideLines
         val spanBytes = Cat(spanLines, 0.U(6.W))
-        // Keep high bits through the addition before storing the 21-bit Tracker endpoint.
+        // 保留完整加法结果检查溢出，已知范围的右开终点可等于地址空间大小。
         val dataEndWide = entry.addr +& spanBytes
-        val dataEnd = dataEndWide(addressBits - 1, 0)
+        val dataEnd = dataEndWide(MemoryOrderTracker.EndBits - 1, 0)
 
         val descriptorLine = entry.payload(14, 0)
 
         request.robAge := entry.robAge
         request.isStore := entry.store
+        request.isMatrixCStore := false.B
         request.hasAccess := true.B
-        request.addressKnown := true.B
+        request.addressKnown := spanLines =/= 0.U &&
+            dataEndWide <= (BigInt(1) << addressBits).U
         request.rangeStart := entry.addr
         request.rangeEnd := dataEnd
         request.secondaryValid := true.B
@@ -152,15 +159,15 @@ object TmaMemoryOrderRange {
 负责：
 1. 暂存已经读取好操作数的标量/RVV/矩阵访存指令。
 2. 保持指令进入队列时的年龄顺序。
-3. 每周期只检查最老的 3 条。
+3. 每周期从队首最多 8 条中选择一个候选项检查。
 4. 在发射前询问 MemoryOrderTracker 是否存在更老的地址冲突。
 5. 冲突时把指令暂时登记为 QUEUED。
 6. 地址和寄存器依赖均通过、对应执行端能接收时，移除并交付命令。
 */
-class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
+class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     require(p.instructionLanes > 0 && p.instructionLanes <= depth)
 
-    private val visibleDepth = math.min(3, depth)
+    private val visibleDepth = math.min(8, depth)
     private val countBits = log2Ceil(depth + 1)
     private val entryIndexBits = math.max(1, log2Ceil(depth))
 
@@ -211,7 +218,7 @@ class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
     private val candidateIndex = Mux(chooseQueued,
         PriorityEncoder(queuedUnchecked.asUInt),
         Mux(hasUntrackedVisible, PriorityEncoder(untrackedVisible.asUInt), 0.U))
-    // 可见窗口索引只有 2 位；访问完整深度的 entries 时补足索引位宽。
+    // 候选索引按可见窗口编码；访问完整队列时补足索引位宽。
     private val candidateEntryIndex = candidateIndex.pad(entryIndexBits)
     private val candidate = entries(candidateEntryIndex)
     private val candidateTracked = tracked(candidateIndex)
@@ -236,9 +243,21 @@ class MemoryIssueQueue(p: Parameters, depth: Int = 8) extends Module {
     io.candidate.bits.tracked := candidateTracked
     io.selection.valid := io.candidate.valid
     io.selection.bits := candidate
-    // Preserve scalar/RVV handoff order; only the independent matrix engine bypasses it.
-    io.lsuOrderAllowed := !(0 until visibleDepth).map(i =>
-        visibleValid(i) && i.U < candidateIndex && !entries(i).isMatrix).reduce(_ || _)
+    // Older entries already reserved in Tracker can be bypassed when Tracker
+    // can see both sides of the dependency. Untracked entries must stay ordered.
+    // TMA's DDR range is descriptor-backed and not in Tracker: only a local
+    // LSU may cross a TMA, and a TMA may cross only local LSU accesses.
+    private val olderUntrackedMemory = (0 until visibleDepth).map(i =>
+        visibleValid(i) && i.U < candidateIndex && !entries(i).isMatrix &&
+            !tracked(i))
+    private val olderTmaRangeNotTracked = (0 until visibleDepth).map(i =>
+        visibleValid(i) && i.U < candidateIndex && entries(i).isTma &&
+            !(candidate.isLsu && candidate.localDtcm))
+    private val candidateTmaRangeNotTracked = (0 until visibleDepth).map(i =>
+        visibleValid(i) && i.U < candidateIndex && candidate.isTma &&
+            !entries(i).localDtcm)
+    io.lsuOrderAllowed := !(olderUntrackedMemory ++ olderTmaRangeNotTracked ++
+        candidateTmaRangeNotTracked).reduce(_ || _)
 
     private val anyQueuedUnchecked = queuedUnchecked.asUInt.orR
     private val noOtherQueuedUnchecked = PopCount(VecInit((0 until visibleDepth).map(i =>

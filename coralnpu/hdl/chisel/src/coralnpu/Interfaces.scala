@@ -142,8 +142,11 @@ class DFlushIO(p: Parameters) extends Bundle {
 
 class RetirementBufferDebugIO(p: Parameters) extends Bundle {
   val inst = Vec(
-    p.retirementBufferSize,
+    p.retirementLanes,
     Valid(new Bundle {
+      // 压缩退休仅报告逻辑年龄；逐条 PC/指令由验证端的派发记录还原。
+      val age = new RobAge(p)
+      val compressed = Bool()
       val pc = UInt(32.W)
       val inst = UInt(32.W)
       val idx = UInt(p.retirementBufferIdxWidth.W)
@@ -179,6 +182,7 @@ class DebugIO(p: Parameters) extends Bundle {
     p.instructionLanes,
     new Bundle {
       val instFire = Bool()
+      val robAge = new RobAge(p)
       val instAddr = UInt(32.W)
       val instInst = UInt(32.W)
     }

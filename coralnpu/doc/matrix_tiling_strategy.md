@@ -1,5 +1,9 @@
 # CoralNPU 矩阵分块策略
 
+> 文中的 `run_matrix_rob32.sh` 和 `run_matrix_gemm_wave.sh` 命令是历史记录，
+> 两个入口已删除。当前定向回归可用 `run_matrix_issue_queue_sim.sh`；
+> GEMM 性能请用 `run_matrix_gemm_dtcm.sh` 或 `run_tma_dramsim3_gemm.sh`。
+
 本文解释如何把大矩阵乘法拆成 MatrixCore 支持的 tile，并结合物理 AB
 Matrix Reg、C 累加寄存器说明数据如何驻留、复用和写回。本文描述当前代码
 和 RTL 的实现边界，可作为后续 C API 与 AI 编译器 lowering 的参考。

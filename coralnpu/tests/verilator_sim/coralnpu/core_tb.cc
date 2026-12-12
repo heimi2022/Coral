@@ -143,6 +143,8 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   sc_signal<bool> io_debug_dispatch_1_instFire;
   sc_signal<bool> io_debug_dispatch_2_instFire;
   sc_signal<bool> io_debug_dispatch_3_instFire;
+  sc_signal<sc_bv<KP_robAgeIndexWidth>> io_debug_dispatch_robAge_index[KP_instructionLanes];
+  sc_signal<bool> io_debug_dispatch_robAge_position[KP_instructionLanes];
   sc_signal<sc_bv<32>> io_debug_dispatch_0_instAddr;
   sc_signal<sc_bv<32>> io_debug_dispatch_1_instAddr;
   sc_signal<sc_bv<32>> io_debug_dispatch_2_instAddr;
@@ -151,6 +153,18 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   sc_signal<sc_bv<32>> io_debug_dispatch_1_instInst;
   sc_signal<sc_bv<32>> io_debug_dispatch_2_instInst;
   sc_signal<sc_bv<32>> io_debug_dispatch_3_instInst;
+#define DECL_RB_DEBUG(x) \
+  sc_signal<bool> io_debug_rb_inst_##x##_valid; \
+  sc_signal<sc_bv<KP_robAgeIndexWidth>> io_debug_rb_inst_##x##_bits_age_index; \
+  sc_signal<bool> io_debug_rb_inst_##x##_bits_age_position; \
+  sc_signal<bool> io_debug_rb_inst_##x##_bits_compressed; \
+  sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_pc; \
+  sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_inst; \
+  sc_signal<sc_bv<KP_retirementBufferIdxWidth>> io_debug_rb_inst_##x##_bits_idx; \
+  sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_data; \
+  sc_signal<bool> io_debug_rb_inst_##x##_bits_trap;
+  REPEAT(DECL_RB_DEBUG, KP_retirementLanes);
+#undef DECL_RB_DEBUG
   sc_signal<bool> io_debug_regfile_writeAddr_0_valid;
   sc_signal<bool> io_debug_regfile_writeAddr_1_valid;
   sc_signal<bool> io_debug_regfile_writeAddr_2_valid;
@@ -275,6 +289,11 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   core.io_debug_dispatch_1_instFire(io_debug_dispatch_1_instFire);
   core.io_debug_dispatch_2_instFire(io_debug_dispatch_2_instFire);
   core.io_debug_dispatch_3_instFire(io_debug_dispatch_3_instFire);
+#define BIND_DISPATCH_AGE(x) \
+  core.io_debug_dispatch_##x##_robAge_index(io_debug_dispatch_robAge_index[x]); \
+  core.io_debug_dispatch_##x##_robAge_position(io_debug_dispatch_robAge_position[x]);
+  REPEAT(BIND_DISPATCH_AGE, KP_instructionLanes);
+#undef BIND_DISPATCH_AGE
   core.io_debug_dispatch_0_instAddr(io_debug_dispatch_0_instAddr);
   core.io_debug_dispatch_1_instAddr(io_debug_dispatch_1_instAddr);
   core.io_debug_dispatch_2_instAddr(io_debug_dispatch_2_instAddr);
@@ -309,6 +328,18 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   core.io_debug_regfile_writeData_3_bits_data(io_debug_regfile_writeData_3_bits_data);
   core.io_debug_regfile_writeData_4_bits_data(io_debug_regfile_writeData_4_bits_data);
   core.io_debug_regfile_writeData_5_bits_data(io_debug_regfile_writeData_5_bits_data);
+#define BIND_RB_DEBUG(x) \
+  core.io_debug_rb_inst_##x##_valid(io_debug_rb_inst_##x##_valid); \
+  core.io_debug_rb_inst_##x##_bits_age_index(io_debug_rb_inst_##x##_bits_age_index); \
+  core.io_debug_rb_inst_##x##_bits_age_position(io_debug_rb_inst_##x##_bits_age_position); \
+  core.io_debug_rb_inst_##x##_bits_compressed(io_debug_rb_inst_##x##_bits_compressed); \
+  core.io_debug_rb_inst_##x##_bits_pc(io_debug_rb_inst_##x##_bits_pc); \
+  core.io_debug_rb_inst_##x##_bits_inst(io_debug_rb_inst_##x##_bits_inst); \
+  core.io_debug_rb_inst_##x##_bits_idx(io_debug_rb_inst_##x##_bits_idx); \
+  core.io_debug_rb_inst_##x##_bits_data(io_debug_rb_inst_##x##_bits_data); \
+  core.io_debug_rb_inst_##x##_bits_trap(io_debug_rb_inst_##x##_bits_trap);
+  REPEAT(BIND_RB_DEBUG, KP_retirementLanes);
+#undef BIND_RB_DEBUG
 
 #define BIND_DEBUG(x)                       \
   core.io_debug_addr_##x(io_debug_addr##x); \

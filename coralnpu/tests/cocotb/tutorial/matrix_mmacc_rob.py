@@ -4,7 +4,7 @@ import numpy as np
 from cocotb.triggers import RisingEdge
 from bazel_tools.tools.python.runfiles import runfiles
 from coralnpu_test_utils.core_mini_axi_interface import (
-    CoreMiniAxiInterface, retirement_lane_indices,
+    CoreMiniAxiInterface, RetirementTrace,
 )
 
 
@@ -13,7 +13,7 @@ MSETTILEM_REG = 0x2205002B
 
 
 async def collect_events(dut, core_mini_axi):
-    retirement_lanes = retirement_lane_indices(dut)
+    retirement_trace = RetirementTrace(dut)
     cycle = 0
     mmacc_dispatch_cycle = None
     mmacc_pc = None
@@ -23,6 +23,7 @@ async def collect_events(dut, core_mini_axi):
     while True:
         await RisingEdge(dut.io_aclk)
         cycle += 1
+        retirements = retirement_trace.sample()
 
         if int(dut.io_debug_dispatch_0_instFire.value):
             inst = int(dut.io_debug_dispatch_0_instInst.value)
@@ -34,10 +35,8 @@ async def collect_events(dut, core_mini_axi):
                 post_cfg_dispatch_cycle = cycle
 
         if mmacc_pc is not None and mmacc_retire_cycle is None:
-            for index in retirement_lanes:
-                valid = int(getattr(dut, f"io_debug_rb_inst_{index}_valid").value)
-                pc = int(getattr(dut, f"io_debug_rb_inst_{index}_bits_pc").value)
-                if valid and pc == mmacc_pc:
+            for _, retirement in retirements:
+                if retirement.pc == mmacc_pc:
                     mmacc_retire_cycle = cycle
                     break
 

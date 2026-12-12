@@ -51,9 +51,9 @@ class Lsu(p: Parameters) extends Module {
 
         // 仅表示执行 slot 忙；排队状态由 MemoryIssueUnit 单独提供。
         val active = Output(Bool())
-        val storeComplete = Output(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
-        // 异常对应的 ROB 物理槽位；异常 PC 由 ROB 查询返回。
-        val faultRobIndex = Output(Valid(UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+        val storeComplete = Output(Valid(new RobAge(p)))
+        // 异常携带逻辑年龄；异常 PC 由 ROB 经 LROB->PROB 映射查询。
+        val faultRobAge = Output(Valid(new RobAge(p)))
         val memoryOrderComplete = Output(Valid(new RobAge(p)))
   })
 }
@@ -885,7 +885,7 @@ class LsuV2(p: Parameters) extends Lsu(p) {
         val rd = UInt(5.W)
         val op = LsuOp()
         val store = Bool()
-        val robIndex = UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)
+        val robAge = new RobAge(p)
     }
 
     // Tie-offs
@@ -1003,8 +1003,8 @@ class LsuV2(p: Parameters) extends Lsu(p) {
 
   io.fault.valid := faultReg.valid
   io.fault.bits := faultReg.bits.info
-  io.faultRobIndex.valid := faultReg.valid
-  io.faultRobIndex.bits := faultReg.bits.robIndex
+  io.faultRobAge.valid := faultReg.valid
+  io.faultRobAge.bits := faultReg.bits.robAge
   faultReg := {
     val f = Wire(Valid(new LsuFault(p)))
     val nextFaultInfo = MuxCase(MakeInvalid(new MemoryFaultInfo(p)), Seq(
@@ -1016,7 +1016,7 @@ class LsuV2(p: Parameters) extends Lsu(p) {
     f.bits.rd := slot.rd
     f.bits.op := slot.op
     f.bits.store := slot.store
-    f.bits.robIndex := slot.robAge.index
+    f.bits.robAge := slot.robAge
     f
   }
 
@@ -1033,9 +1033,8 @@ class LsuV2(p: Parameters) extends Lsu(p) {
       lsu2RvvFire && io.lsu2rvv.get(0).bits.last
   } else { false.B }
   val storeComplete = scalarStoreComplete || vectorStoreComplete
-  io.storeComplete := Mux(storeComplete && !io.ebus.fault.valid,
-      MakeValid(slot.robAge.index), MakeInvalid(
-          UInt(math.max(1, log2Ceil(p.retirementBufferSize)).W)))
+  io.storeComplete.valid := storeComplete && !io.ebus.fault.valid
+  io.storeComplete.bits := slot.robAge
 
 
   // ==========================================================================

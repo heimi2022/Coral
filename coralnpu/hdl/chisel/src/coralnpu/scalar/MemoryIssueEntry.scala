@@ -18,18 +18,17 @@ object MemoryIssueKind extends ChiselEnum {
     val LSU, MATRIX, TMA = Value
 }
 
-// Common fields have identical bit positions for LSU, matrix and TMA commands.
-// With ROB=64, RVV VLEN=128 and 21-bit addresses, the packed entry is:
-// [94:93] kind, [92:86] robAge, [85:65] addr, [64:33] data,
-// [32:28] op, [27] store, [26:22] reg, [21:19] elemWidth, [18:0] payload.
-// At RVV VLEN=128, payload[18:0] holds RVV metadata, or payload[15:8]/[7:0]
-// hold matrix rows/cols. TMA uses payload[14:0] for the descriptor line.
+// Shared command fields plus a DTCM locality bit used for safe LSU bypass.
+// At RVV VLEN=128, payload holds RVV metadata, matrix rows/cols, or the TMA
+// descriptor line. The tracker remains the authority for actual overlap checks.
 class MemoryIssueEntry(p: Parameters) extends Bundle {
     private val rvvBits = if (p.enableRvv) (new RvvMemoryMetadata(p)).getWidth else 0
     private val matrixBits = if (p.enableMatrix) (new MatrixMemShape).getWidth else 0
     private val payloadBits = math.max(15, math.max(rvvBits, matrixBits))
 
     val kind = MemoryIssueKind()
+    // True only when the complete memory range is known to be in local DTCM.
+    val localDtcm = Bool()
     val robAge = new RobAge(p)
     val addr = UInt(MemoryOrderTracker.AddressBits.W)
     // Scalar data, RVV/matrix stride, or TMA shape (rs2[27:0]).
@@ -49,9 +48,25 @@ class MemoryIssueEntry(p: Parameters) extends Bundle {
 }
 
 object MemoryIssueEntry {
+    private def isLocalDtcmRange(start: UInt, end: UInt, known: Bool,
+                                 p: Parameters): Bool = {
+        val layout = CoralMemoryMap(p.itcmSizeKBytes, p.dtcmSizeKBytes)
+        known && start <= end && start >= layout.dtcmBase.U &&
+            end <= (layout.dtcmBase + layout.dtcmBytes).U
+    }
+
     def fromLsu(uop: LsuUOp, p: Parameters): MemoryIssueEntry = {
         val entry = Wire(new MemoryIssueEntry(p))
         entry.kind := MemoryIssueKind.LSU
+        val orderRequest = if (p.enableRvv) {
+            Mux(LsuOp.isVector(uop.op), VectorMemoryOrderRange(uop, p),
+                ScalarMemoryOrderRange(uop, p))
+        } else {
+            ScalarMemoryOrderRange(uop, p)
+        }
+        entry.localDtcm := !uop.addr(31, MemoryOrderTracker.AddressBits).orR &&
+            isLocalDtcmRange(orderRequest.rangeStart,
+                orderRequest.rangeEnd, orderRequest.addressKnown, p)
         entry.robAge := uop.robAge
         entry.addr := uop.addr(MemoryOrderTracker.AddressBits - 1, 0)
         entry.data := uop.data
@@ -101,6 +116,7 @@ object MemoryIssueEntry {
                    p: Parameters): MemoryIssueEntry = {
         val entry = Wire(new MemoryIssueEntry(p))
         entry.kind := MemoryIssueKind.MATRIX
+        entry.localDtcm := false.B
         entry.robAge := cmd.robAge
         entry.addr := base(MemoryOrderTracker.AddressBits - 1, 0)
         // Normalize WHOLE here so execution and range checking use the same stride.
@@ -142,6 +158,13 @@ object MemoryIssueEntry {
         entry.op := 0.U
         entry.reg := 0.U
         entry.elemWidth := 0.U
+        val descriptorStart = Cat(entry.payload(14, 0), 0.U(6.W))
+        val request = TmaMemoryOrderRange(entry, p)
+        val dtcmLayout = CoralMemoryMap(p.itcmSizeKBytes, p.dtcmSizeKBytes)
+        val dtcmEnd = (dtcmLayout.dtcmBase + dtcmLayout.dtcmBytes).U
+        entry.localDtcm := request.addressKnown &&
+            request.rangeStart >= dtcmLayout.dtcmBase.U && request.rangeEnd <= dtcmEnd &&
+            descriptorStart >= dtcmLayout.dtcmBase.U && (descriptorStart +& 64.U) <= dtcmEnd
         entry
     }
 

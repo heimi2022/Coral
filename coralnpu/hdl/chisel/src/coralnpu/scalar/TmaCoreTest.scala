@@ -7,16 +7,15 @@ import org.scalatest.freespec.AnyFreeSpec
 
 class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
   // Exercise the production SCore connections, including Decode, MIU and ROB.
-  class Tester(verification: Boolean) extends Module {
+  class Tester extends Module {
     val p = new Parameters {
-      override final val retirementBufferSize = 16
+      override val probSegmentCount = 2
+      override val probSegmentSize = 4
       override final val retirementLanes = 4
-      override final val rvviTraceDepth = 4
     }
     p.enableFetchL0 = false
     p.fetchDataBits = 128
     p.lsuDataBits = 128
-    p.enableVerification = verification
     val io = IO(new Bundle {
       val store = Input(Bool())
       val tma = new TmaCoreIO(p)
@@ -79,9 +78,9 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
     io.mcause := core.io.csr.out.value(3)
   }
 
-  for (verification <- Seq(false, true); store <- Seq(false, true)) {
-    s"Wait for TMA completion and fence with verification=$verification store=$store" in {
-      simulate(new Tester(verification)) { dut =>
+  for (store <- Seq(false, true)) {
+    s"Wait for TMA completion and fence with store=$store" in {
+      simulate(new Tester) { dut =>
         dut.io.store.poke(store.B)
         dut.io.tma.command.ready.poke(false.B)
         dut.io.tma.completion.valid.poke(false.B)
@@ -135,7 +134,7 @@ class TmaCoreSpec extends AnyFreeSpec with ChiselSim {
 
   for (store <- Seq(false, true)) {
     s"Retire successful TMA completion without a trap, store=$store" in {
-      simulate(new Tester(verification = false)) { dut =>
+      simulate(new Tester) { dut =>
         dut.io.store.poke(store.B)
         dut.io.tma.command.ready.poke(true.B)
         dut.io.tma.completion.valid.poke(false.B)

@@ -109,9 +109,6 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
     val instructionBits = 32
     val instructionLanes = 4
 
-    // Enable extra logic for verification purposes.
-    var enableVerification = false
-
     // Enable RVM . This conforms to riscv_matrix_extension_proposal
     var enableMatrix = false
     val matrixElen = 32
@@ -134,8 +131,6 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
     val rvvVlen = 128
     def rvvVlenb: Int = { rvvVlen / 8 }
 
-    def useRetirementBuffer: Boolean = { enableVerification }
-
     // Scalar Floating point
     var enableFloat = false
     // Use the Div/Sqrt module from PULP instead of E906.
@@ -146,19 +141,33 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
     val floatRegfileBaseAddr = 32
     val rvvRegfileBaseAddr = 64
     val rvvRegCount = 32
-    val retirementBufferSize = 64
+    // CROB: PROB 保存详细指令，LROB 按程序顺序管理逻辑段。
+    val probSegmentCount = 16
+    val probSegmentSize = 4
+    val lrobSize = 48
+    def probSize: Int = probSegmentCount * probSegmentSize
+    // Compatibility name for structures sized by physical ROB storage.
+    def retirementBufferSize: Int = probSize
+    def lrobInstructionCapacity: Int = lrobSize * probSegmentSize
+    def probSidWidth: Int = math.max(1, log2Ceil(probSegmentCount))
+    def probOffsetWidth: Int = math.max(1, log2Ceil(probSegmentSize))
+    def probIndexWidth: Int = math.max(1, log2Ceil(probSize))
+    def lrobIndexWidth: Int = math.max(1, log2Ceil(lrobSize))
+    // 逻辑年龄容量由 LROB 段数和每段指令数直接确定。
+    def robAgeIndexWidth: Int = math.max(1, log2Ceil(lrobInstructionCapacity))
     // 硬件与验证配置统一限制退休宽度，避免为整个 ROB 生成顺序读取网络。
     val retirementLanes = 16
-    // Keep RVVI fanout independent from the architectural ROB size.
-    val rvviTraceDepth = retirementLanes
     // Shared dependency capacity for queued and issued matrix register commands.
-    val matrixScoreboardDepth = 8
+    val matrixScoreboardDepth = 24
     // Matrix commands can wait here independently of the MatrixCore execution
     // latency. Scoreboard depth remains a separate architectural choice.
-    val matrixIssueQueueDepth = 4
+    val matrixIssueQueueDepth = 8
     // Only the oldest few queued commands participate in dependency selection.
     // The physical issue queue remains matrixIssueQueueDepth entries deep.
-    val matrixIssueLookahead = 3
+    val matrixIssueLookahead = 8
+    val memoryIssueQueueDepth = 16
+    def memoryIssueQueueCountWidth: Int = math.max(1, log2Ceil(memoryIssueQueueDepth + 1))
+    val memoryOrderTrackerDepth = 16
     def retirementBufferIdxWidth: Int = {
         val scalarRegCount = 32
         val floatRegCount = (if (enableFloat) { 32 } else { 0 })
@@ -254,8 +263,9 @@ object EmitParametersHeader {
         // TODO(atv): See if we can improve the reflection above to execute
         // the methods for our dynamic parameters.
         builder = builder.append(s"#define KP_dbusSize ${p.dbusSize}\n")
-        builder = builder.append(s"#define KP_useRetirementBuffer ${p.useRetirementBuffer}\n")
         builder = builder.append(s"#define KP_retirementBufferIdxWidth ${p.retirementBufferIdxWidth}\n")
+        builder = builder.append(s"#define KP_retirementBufferSize ${p.retirementBufferSize}\n")
+        builder = builder.append(s"#define KP_robAgeIndexWidth ${p.robAgeIndexWidth}\n")
         builder = builder.append("#endif\n")
         builder.result()
     }

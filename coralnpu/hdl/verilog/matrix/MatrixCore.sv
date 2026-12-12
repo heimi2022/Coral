@@ -10,7 +10,7 @@
 
 
 module MatrixCore #(
-    parameter int ROB_AGE_W = 7,
+    parameter int ROB_AGE_W = 9,
     parameter logic [20:0] DTCM_BASE = 21'h010000
 ) (
     input  logic         clk,

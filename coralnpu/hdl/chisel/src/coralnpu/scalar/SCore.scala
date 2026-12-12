@@ -82,7 +82,8 @@ class SCore(p: Parameters) extends Module {
         io.matrixcore.map(_.status.busy).getOrElse(false.B)
 
     val fault_manager = Module(new FaultManager(p))
-    val retirement_buffer = Module(new RetirementBuffer(p, mini = !p.useRetirementBuffer))
+    // 生成的 Core 始终使用完整的 PROB/LROB 退休缓冲，不再由 RVVI 开关控制。
+    val retirement_buffer = Module(new RetirementBuffer(p, mini = false))
     val rob_io = retirement_buffer.io
     // TMA 假定 DDR 无错误，完成通知只用于释放 ROB 和访存跟踪项。
     io.tma.completion.ready := true.B
@@ -92,9 +93,8 @@ class SCore(p: Parameters) extends Module {
         if (i == 0) dispatch.io.tma.fire else false.B))
     memoryIssue.io.tmaComplete.valid := io.tma.completion.fire
     memoryIssue.io.tmaComplete.bits := io.tma.completion.bits.robAge
-    // LSU 异常仍在 ROB 中时，用其物理槽位查询原始指令 PC。
-    rob_io.pcQuery.valid := lsu.io.fault.valid
-    rob_io.pcQuery.bits := lsu.io.faultRobIndex.bits
+    // LSU 异常仍在 ROB 中时，用逻辑年龄经 LROB->PROB 查询原始指令 PC。
+    rob_io.pcQuery := lsu.io.faultRobAge
 
     // FaultManager 接口保留 FaultInfo；LSU 访存异常的 epc 统一来自 ROB。
     val lsuMemoryFault = Wire(Valid(new FaultInfo(p)))
@@ -128,8 +128,8 @@ class SCore(p: Parameters) extends Module {
         })
     }
     rob_io.fault := fault_manager.io.out
-    rob_io.memoryFaultIndex := lsu.io.faultRobIndex
-    // Store 完成只需物理槽位；完成前 ROB 不会释放或复用该槽位。
+    rob_io.memoryFaultAge := lsu.io.faultRobAge
+    // Store 完成用逻辑年龄定位，避免把逻辑编号误作 PROB 物理槽位。
     rob_io.storeComplete := lsu.io.storeComplete
 
     // matrix
@@ -661,6 +661,7 @@ class SCore(p: Parameters) extends Module {
 
     for (i <- 0 until p.instructionLanes) {
         io.debug.dispatch(i).instFire := dispatch.io.inst(i).fire
+        io.debug.dispatch(i).robAge := rob_io.allocAge(i)
         io.debug.dispatch(i).instAddr := dispatch.io.inst(i).bits.addr
         io.debug.dispatch(i).instInst := dispatch.io.inst(i).bits.inst
     }
@@ -685,11 +686,6 @@ class SCore(p: Parameters) extends Module {
     }
 
     io.debug.rb := rob_io.debug
-    if (p.useRetirementBuffer) {
-        val rvvi = Module(new RvviTrace(p))
-        rvvi.io.rb := rob_io.debug
-        rvvi.io.csr := csr.io.trace
-    }
 }
 
 object EmitSCore extends App {

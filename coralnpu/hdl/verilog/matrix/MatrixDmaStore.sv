@@ -5,7 +5,7 @@
 * 当前默认 每个元素宽度为 32bit , 后续可扩展为 8/16/32bit
 */ 
 module MatrixDmaStore #(
-    parameter int ROB_AGE_W = 7,
+    parameter int ROB_AGE_W = 9,
     parameter int REG_IDX = 2,
     parameter int CMD_QUEUE_DEPTH = 3,
     parameter logic [20:0] DTCM_BASE = 21'h010000

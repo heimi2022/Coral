@@ -63,19 +63,6 @@ chisel_test(
 )
 
 chisel_library(
-    name = "rvvi_trace",
-    srcs = [
-        "RvviTrace.scala",
-    ],
-    resources = [
-        "@RVVI//:all_srcs",
-    ],
-    deps = [
-        ":coralnpu_base",
-    ],
-)
-
-chisel_library(
     name = "retirement_buffer",
     srcs = [
         "RetirementBuffer.scala",
@@ -89,8 +76,14 @@ chisel_library(
 )
 
 chisel_test(
+    name = "coralnpu_rob_age_tests",
+    srcs = ["RobAgeTest.scala"],
+    deps = [":coralnpu_base"],
+)
+
+chisel_test(
     name = "coralnpu_retirement_buffer_tests",
-    size = "large",
+    size = "enormous",
     srcs = ["RetirementBufferTest.scala"],
     deps = [
         ":coralnpu_base",
@@ -445,7 +438,6 @@ chisel_library(
         ":coralnpu_matrix",
         ":coralnpu_rvv",
         ":retirement_buffer",
-        ":rvvi_trace",
         "//hdl/chisel/src/common",
         "//hdl/chisel/src/common:aligner",
         "//hdl/chisel/src/common:circular_buffer_multi",
@@ -629,7 +621,6 @@ template_rule(
                 "--enableFloat=True",
                 "--moduleName=CoreMiniVerification",
                 "--useAxi",
-                "--enableVerification=True",
             ],
             "module_name": "CoreMiniVerificationAxi",
             "verilog_file_path": "CoreMiniVerificationAxi.sv",
@@ -640,24 +631,36 @@ template_rule(
     vopts = CORE_MINI_AXI_VOPTS,
 )
 
-# Separate output names keep matrix verification independent of CPU/RVV baselines.
-chisel_cc_library(
-    name = "matrix_core_axi_cc_library",
+# Keep the 8 KiB matrix baseline alongside the 64 KiB firmware configuration.
+MATRIX_CORE_AXI_GEN_FLAGS = [
+    "--moduleName=MatrixCoreMini",
+    "--useAxi",
+    "--enableFetchL0=False",
+    "--fetchDataBits=128",
+    "--lsuDataBits=128",
+    "--enableMatrix=True",
+    "--enableRvv=True",
+    "--enableFloat=True",
+]
+
+MATRIX_CORE_ITCM64_TOP = "MatrixCoreMini_ITCM64KB_DTCM1088KBAxi"
+
+template_rule(
+    chisel_cc_library,
+    {
+        "matrix_core_axi_cc_library": {
+            "module_name": "MatrixCoreMiniAxi",
+            "extra_outs": ["VMatrixCoreMiniAxi_parameters.h", "MatrixCoreMiniAxi.zip"],
+            "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + ["--itcmSizeKBytes=8"],
+        },
+        "matrix_core_axi_itcm64_cc_library": {
+            "module_name": MATRIX_CORE_ITCM64_TOP,
+            "extra_outs": ["V" + MATRIX_CORE_ITCM64_TOP + "_parameters.h", MATRIX_CORE_ITCM64_TOP + ".zip"],
+            "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + ["--itcmSizeKBytes=64", "--dtcmSizeKBytes=1088"],
+        },
+    },
     chisel_lib = ":coralnpu",
     emit_class = "coralnpu.EmitCore",
-    module_name = "MatrixCoreMiniAxi",
-    extra_outs = ["VMatrixCoreMiniAxi_parameters.h", "MatrixCoreMiniAxi.zip"],
-    gen_flags = [
-        "--moduleName=MatrixCoreMini",
-        "--useAxi",
-        "--enableFetchL0=False",
-        "--fetchDataBits=128",
-        "--lsuDataBits=128",
-        "--enableMatrix=True",
-        "--enableRvv=True",
-        "--enableFloat=True",
-        "--enableVerification=True",
-    ],
     # Leave memory for firtool on 8 GiB WSL hosts; SerialGC also limits JVM overhead.
     emit_jvm_flags = ["-Xmx1900m", "-XX:+UseSerialGC"],
     vopts = CORE_MINI_AXI_VOPTS,
@@ -755,7 +758,6 @@ template_rule(
             ],
             "gen_flags": [
                 "--moduleName=RvvCoreMiniVerification",
-                "--enableVerification=True",
             ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
             "module_name": "RvvCoreMiniVerificationAxi",
         },

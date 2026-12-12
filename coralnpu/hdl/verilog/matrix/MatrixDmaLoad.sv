@@ -5,7 +5,7 @@
 // 矩阵 LOAD：每个矩阵行从 DTCM 读取一次 64B，整行写入 AB 或 scale。
 // 同时执行一条命令，后续命令保存在 FIFO；读请求与矩阵写入可重叠进行。
 module MatrixDmaLoad #(
-    parameter int ROB_AGE_W = 7,
+    parameter int ROB_AGE_W = 9,
     parameter int REG_IDX = 2,
     parameter int CMD_QUEUE_DEPTH = 3,
     // 将全局地址与此基址转换为 64B 行号后相减，得到 DTCM 内部行号。

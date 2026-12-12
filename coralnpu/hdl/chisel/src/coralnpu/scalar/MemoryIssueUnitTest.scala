@@ -142,6 +142,21 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       tick()
       dut.io.matrixDone.valid.poke(false.B)
     }
+
+    def tma(id: Int, dtcmBase: Int, descriptorBase: Int,
+            ddrToDtcm: Boolean, strideLines: Int, rows: Int,
+            rowBlocks: Int): Unit = {
+      val rs1 = ((descriptorBase >> 6) << 15) | (dtcmBase >> 6)
+      val rs2 = strideLines | (rows << 10) | (rowBlocks << 20)
+      dut.io.addresses(0).poke(rs1.U)
+      dut.io.data(0).poke(rs2.U)
+      pokeAge(dut.io.tmaReq.bits.robAge, id)
+      dut.io.tmaReq.bits.ddrToDtcm.poke(ddrToDtcm.B)
+      dut.io.tmaReq.valid.poke(true.B)
+      dut.io.tmaReq.ready.expect(true.B)
+      tick()
+      dut.io.tmaReq.valid.poke(false.B)
+    }
   }
 
   private def initialize(dut: Tester): Driver = {
@@ -232,6 +247,64 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
+  "Let a nonconflicting local DTCM LOAD bypass an older queued TMA" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      d.tma(id = 0, dtcmBase = 0x80000, descriptorBase = 0x110040,
+        ddrToDtcm = false, strideLines = 16, rows = 64, rowBlocks = 8)
+      d.tick(2)
+      dut.io.tmaIssue.valid.expect(false.B)
+
+      // Stack load is local DTCM, but disjoint from the TMA data and descriptor.
+      d.scalar(1, 0x11ffb4)
+      d.tick(3)
+      assert(d.scalarIssued.toSeq == Seq(1))
+      dut.io.tmaIssue.valid.expect(false.B)
+    }
+  }
+
+  "Scan through seven tracked matrix entries for a nonconflicting LSU request" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      dut.io.dma.ready.poke(false.B)
+      for (id <- 0 until 7) {
+        d.matrix(id, 0x20000 + id * 0x1000, MatrixMemOp.LD_A, rows = 2, stride = 64)
+      }
+      d.scalar(id = 7, address = 0x80000, store = true)
+      d.tick(4)
+      assert(d.matrixIssued.isEmpty)
+      assert(d.scalarIssued.toSeq == Seq(7))
+    }
+  }
+
+  "Keep a deep-window LSU request blocked by a tracked matrix range conflict" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      dut.io.dma.ready.poke(false.B)
+      for (id <- 0 until 7) {
+        d.matrix(id, 0x20000 + id * 0x1000, MatrixMemOp.LD_A, rows = 2, stride = 64)
+      }
+      d.scalar(id = 7, address = 0x26020, store = true)
+      d.tick(4)
+      assert(d.matrixIssued.isEmpty)
+      assert(d.scalarIssued.isEmpty)
+    }
+  }
+
+  "Keep an overlapping local DTCM STORE behind an older queued TMA" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      d.tma(id = 0, dtcmBase = 0x80000, descriptorBase = 0x110040,
+        ddrToDtcm = false, strideLines = 16, rows = 64, rowBlocks = 8)
+      d.tick(2)
+
+      d.scalar(1, 0x80020, store = true)
+      d.tick(4)
+      assert(d.scalarIssued.isEmpty)
+      dut.io.tmaIssue.valid.expect(false.B)
+    }
+  }
+
   "Wait for an overlapping older scalar STORE before issuing a matrix LOAD" in {
     simulate(new Tester) { dut =>
       val d = initialize(dut)
@@ -301,15 +374,16 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
-  "Include the conservative endpoint and retain the snapshot across DMA backpressure" in {
+  "Exclude the conservative endpoint and retain the snapshot across DMA backpressure" in {
     simulate(new Tester) { dut =>
       val d = initialize(dut)
       dut.io.dma.ready.poke(false.B)
       d.matrix(0, 0x1000, rows = 4, stride = 64)
-      d.scalar(1, 0x1100)
-      d.scalar(2, 0x1101)
+      d.scalar(1, 0x10ff) // A single accessed byte still intersects [0x1000, 0x1100).
+      d.scalar(2, 0x1100) // The exclusive endpoint belongs to the adjacent range.
       d.tick(5)
-      assert(d.scalarIssued.isEmpty) // Scalar/RVV handoff order is preserved.
+      // The adjacent Load may pass the older Load that overlaps the final byte.
+      assert(d.scalarIssued.toSeq == Seq(2))
       dut.io.addresses(0).poke(0x9000.U)
       dut.io.data(0).poke(1024.U)
       dut.io.dma.ready.poke(true.B)
@@ -324,10 +398,10 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
         d.tick()
       }
       assert(observed)
-      assert(d.scalarIssued.isEmpty)
+      assert(d.scalarIssued.toSeq == Seq(2))
       d.matrixDone(0, memory = true)
       d.tick(6)
-      assert(d.scalarIssued.toSeq == Seq(1, 2))
+      assert(d.scalarIssued.toSeq == Seq(2, 1))
     }
   }
 
@@ -378,6 +452,100 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
+  "Issue an adjacent C store before an older TMA completes" in {
+    simulate(new Tester) { dut =>
+      val d = initialize(dut)
+      dut.io.tmaIssue.ready.poke(true.B)
+      d.tma(id = 0, dtcmBase = 0xf0000, descriptorBase = 0x110040,
+        ddrToDtcm = false, strideLines = 16, rows = 64, rowBlocks = 16)
+      d.tick(6)
+      dut.io.tmaActive.expect(true.B)
+      d.matrix(1, 0x100000, MatrixMemOp.ST_C, rows = 64, stride = 1024)
+      d.tick(8)
+      assert(d.matrixIssued.toSeq == Seq(1))
+      dut.io.tmaActive.expect(true.B)
+    }
+  }
+
+  "Use half-open overlap for data, descriptor and address-space boundaries" in {
+    val p = parameters()
+    simulate(new MemoryOrderTracker(p, depth = 4)) { dut =>
+      case class Access(start: Int, end: Int, store: Boolean,
+                        descriptor: Option[Int] = None,
+                        known: Boolean = true, hasAccess: Boolean = true)
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(false.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+
+      def setRequest(age: Int, a: Access): Unit = {
+        pokeAge(req.robAge, age)
+        req.isStore.poke(a.store.B)
+        req.isMatrixCStore.poke(false.B)
+        req.hasAccess.poke(a.hasAccess.B)
+        req.addressKnown.poke(a.known.B)
+        req.rangeStart.poke(a.start.U)
+        req.rangeEnd.poke(a.end.U)
+        req.secondaryValid.poke(a.descriptor.isDefined.B)
+        req.secondaryLine.poke(a.descriptor.getOrElse(0).U)
+      }
+
+      val limit = 1 << MemoryOrderTracker.AddressBits
+      val olderRequests = Seq(
+        Access(0xf0000, 0x100000, store = false),
+        Access(0xf0000, 0x100000, store = true),
+        Access(0x110040, 0x110041, store = true),
+        Access(0x11007f, 0x110080, store = true),
+        Access(0x110080, 0x110081, store = true),
+        Access(0x11003f, 0x110040, store = true),
+        Access(0x80000, 0x90000, store = false, Some(0x110040 >> 6)),
+        Access(limit - 64, limit, store = false, Some((limit - 64) >> 6)))
+      val youngerRequests = Seq(
+        Access(0x100000, 0x110000, store = true),
+        Access(0xfffff, 0x100000, store = true),
+        Access(0xeffff, 0xf0000, store = true),
+        Access(0x11003f, 0x110040, store = true),
+        Access(0x110040, 0x110041, store = true),
+        Access(0x11007f, 0x110080, store = true),
+        Access(0x110080, 0x110081, store = true),
+        Access(0x11007f, 0x110080, store = false),
+        Access(0x90000, 0xa0000, store = false, Some(0x110040 >> 6)),
+        Access(limit - 1, limit, store = true),
+        Access(0x70000, 0x80000, store = false, Some((limit - 64) >> 6)),
+        Access(0, 0, store = true, known = false),
+        Access(0x110050, 0x110050, store = true, hasAccess = false))
+
+      def ranges(a: Access): Seq[(Int, Int, Boolean)] = {
+        val data = if (a.hasAccess) Seq((a.start, a.end, a.store)) else Seq.empty
+        data ++ a.descriptor.map(line => (line * 64, line * 64 + 64, false))
+      }
+
+      for (older <- olderRequests) {
+        setRequest(0, older)
+        candidate.valid.poke(true.B)
+        dut.io.issue.expect(true.B)
+        dut.clock.step()
+        for (younger <- youngerRequests) {
+          setRequest(1, younger)
+          val overlap = ranges(older).exists { case (os, oe, ow) =>
+            ranges(younger).exists { case (ys, ye, yw) =>
+              (ow || yw) && (!older.known || !younger.known || (os < ye && ys < oe))
+            }
+          }
+          dut.io.conflict.expect(overlap.B)
+          dut.io.issue.expect((!overlap).B)
+        }
+        candidate.valid.poke(false.B)
+        dut.io.complete(0).valid.poke(true.B)
+        dut.clock.step()
+        dut.io.complete(0).valid.poke(false.B)
+      }
+    }
+  }
+
   "Release both LSU and DMA records on simultaneous completion" in {
     val p = parameters()
     simulate(new MemoryOrderTracker(p, depth = 2, completionPorts = 2)) { dut =>
@@ -390,6 +558,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       }
       val req = dut.io.candidate.bits.request
       req.isStore.poke(true.B)
+      req.isMatrixCStore.poke(false.B)
       req.hasAccess.poke(true.B)
       req.addressKnown.poke(true.B)
       req.secondaryValid.poke(false.B)
@@ -397,7 +566,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       for (id <- 0 until 2) {
         pokeAge(req.robAge, id)
         req.rangeStart.poke((0x1000 + id * 0x1000).U)
-        req.rangeEnd.poke((0x100F + id * 0x1000).U)
+        req.rangeEnd.poke((0x1010 + id * 0x1000).U)
         dut.io.candidate.valid.poke(true.B)
         dut.io.issue.expect(true.B)
         dut.clock.step()
@@ -412,11 +581,120 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       for (id <- 2 until 4) {
         pokeAge(req.robAge, id)
         req.rangeStart.poke((0x1000 + (id - 2) * 0x1000).U)
-        req.rangeEnd.poke((0x100F + (id - 2) * 0x1000).U)
+        req.rangeEnd.poke((0x1010 + (id - 2) * 0x1000).U)
         dut.io.candidate.valid.poke(true.B)
         dut.io.issue.expect(true.B)
         dut.clock.step()
       }
+    }
+  }
+
+  "Fill all configured Tracker slots and reuse a completed upper-half slot" in {
+    val p = parameters()
+    simulate(new MemoryOrderTracker(p, p.memoryOrderTrackerDepth)) { dut =>
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(true.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+      req.isStore.poke(true.B)
+      req.isMatrixCStore.poke(false.B)
+      req.hasAccess.poke(true.B)
+      req.addressKnown.poke(true.B)
+      req.secondaryValid.poke(false.B)
+      req.secondaryLine.poke(0.U)
+
+      def request(id: Int): Unit = {
+        pokeAge(req.robAge, id)
+        req.rangeStart.poke((0x1000 + id * 64).U)
+        req.rangeEnd.poke((0x1040 + id * 64).U)
+      }
+
+      for (id <- 0 until p.memoryOrderTrackerDepth) {
+        request(id)
+        dut.io.issue.expect(true.B)
+        dut.clock.step()
+      }
+      request(p.memoryOrderTrackerDepth)
+      dut.io.conflict.expect(false.B)
+      dut.io.issue.expect(false.B)
+      dut.io.reserved.expect(false.B)
+
+      // 最后一个槽位位于新增容量内；完成当拍不复用，下一拍必须可分配。
+      dut.io.complete(0).valid.poke(true.B)
+      pokeAge(dut.io.complete(0).bits, p.memoryOrderTrackerDepth - 1)
+      dut.io.issue.expect(false.B)
+      dut.clock.step()
+      dut.io.complete(0).valid.poke(false.B)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+      request(p.memoryOrderTrackerDepth + 1)
+      dut.io.issue.expect(false.B)
+    }
+  }
+
+  "Allow overlapping C stores only after the older command entered MatrixDmaStore" in {
+    val p = parameters()
+    simulate(new MemoryOrderTracker(p, depth = 4, completionPorts = 1)) { dut =>
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(true.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+      req.isStore.poke(true.B)
+      req.isMatrixCStore.poke(true.B)
+      req.hasAccess.poke(true.B)
+      req.addressKnown.poke(true.B)
+      req.secondaryValid.poke(false.B)
+      req.secondaryLine.poke(0.U)
+
+      pokeAge(req.robAge, 0)
+      req.rangeStart.poke(0x1000.U)
+      req.rangeEnd.poke(0x11000.U)
+      dut.io.issue.expect(true.B)
+      dut.clock.step()
+
+      // The older Store is already in the DMA FIFO; FIFO execution order is safe.
+      pokeAge(req.robAge, 1)
+      req.rangeStart.poke(0x1100.U)
+      req.rangeEnd.poke(0x11100.U)
+      dut.io.conflict.expect(false.B)
+      dut.io.issue.expect(true.B)
+    }
+
+    simulate(new MemoryOrderTracker(p, depth = 4, completionPorts = 1)) { dut =>
+      val candidate = dut.io.candidate
+      val req = candidate.bits.request
+      candidate.valid.poke(true.B)
+      candidate.bits.tracked.poke(false.B)
+      dut.io.issueReady.poke(false.B)
+      dut.io.complete(0).valid.poke(false.B)
+      pokeAge(dut.io.complete(0).bits, 0)
+      req.isStore.poke(true.B)
+      req.isMatrixCStore.poke(true.B)
+      req.hasAccess.poke(true.B)
+      req.addressKnown.poke(true.B)
+      req.secondaryValid.poke(false.B)
+      req.secondaryLine.poke(0.U)
+
+      pokeAge(req.robAge, 0)
+      req.rangeStart.poke(0x1000.U)
+      req.rangeEnd.poke(0x11000.U)
+      dut.io.issue.expect(false.B)
+      dut.io.reserved.expect(true.B)
+      dut.clock.step()
+
+      // A younger C store cannot pass an older C store still waiting in MIQ.
+      dut.io.issueReady.poke(true.B)
+      pokeAge(req.robAge, 1)
+      req.rangeStart.poke(0x1100.U)
+      req.rangeEnd.poke(0x11100.U)
+      dut.io.conflict.expect(true.B)
+      dut.io.issue.expect(false.B)
     }
   }
 
@@ -435,6 +713,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
                      descriptorLine: Option[Int]): Unit = {
         pokeAge(req.robAge, age)
         req.isStore.poke(store.B)
+        req.isMatrixCStore.poke(false.B)
         req.hasAccess.poke(true.B)
         req.addressKnown.poke(true.B)
         req.rangeStart.poke(primaryStart.U)
@@ -444,7 +723,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       }
 
       // An older scalar store to descriptor memory blocks a younger TMA read.
-      setRequest(0, 0x110040, 0x11007f, store = true, None)
+      setRequest(0, 0x110040, 0x110080, store = true, None)
       candidate.valid.poke(true.B)
       dut.io.issue.expect(true.B)
       dut.clock.step()
@@ -472,7 +751,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       dut.io.issue.expect(true.B)
       dut.clock.step()
 
-      setRequest(3, 0x110050, 0x110053, store = true, None)
+      setRequest(3, 0x110050, 0x110054, store = true, None)
       dut.io.issue.expect(false.B)
       dut.io.reserved.expect(true.B)
     }
@@ -491,10 +770,11 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
 
       pokeAge(req.robAge, 0)
       req.isStore.poke(false.B)
+      req.isMatrixCStore.poke(false.B)
       req.hasAccess.poke(true.B)
       req.addressKnown.poke(true.B)
       req.rangeStart.poke(0x1000.U)
-      req.rangeEnd.poke(0x100f.U)
+      req.rangeEnd.poke(0x1010.U)
       req.secondaryValid.poke(false.B)
       req.secondaryLine.poke(0.U)
       candidate.valid.poke(true.B)
@@ -504,7 +784,7 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
       // One slot remains: a TMA must neither issue nor partially reserve it.
       pokeAge(req.robAge, 1)
       req.rangeStart.poke(0x2000.U)
-      req.rangeEnd.poke(0x20ff.U)
+      req.rangeEnd.poke(0x2100.U)
       req.secondaryValid.poke(true.B)
       req.secondaryLine.poke((0x3000 >> 6).U)
       dut.io.issue.expect(false.B)

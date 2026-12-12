@@ -20,8 +20,8 @@ class MemoryIssueUnit(p: Parameters) extends Module {
         val busPort = Flipped(new RegfileBusPortIO(p))
         val busPort_flt = Option.when(p.enableFloat)(Flipped(new RegfileBusPortIO(p)))
         val rvvState = Option.when(p.enableRvv)(Input(Valid(new RvvConfigState(p))))
-        // 深度为 8 时需要 4 位表示 0..8 的剩余空间。
-        val queueCapacity = Output(UInt(4.W))
+        // 剩余空间需要能表示完整深度；16 项队列使用 5 位表示 0..16。
+        val queueCapacity = Output(UInt(p.memoryIssueQueueCountWidth.W))
         val pending = Output(Bool())
         val flush = new DFlushFenceiIO(p)
 
@@ -36,8 +36,8 @@ class MemoryIssueUnit(p: Parameters) extends Module {
         val matrixWake = Option.when(p.enableMatrix)(Input(Bool()))
     })
 
-    val queue = Module(new MemoryIssueQueue(p))
-    private val tracker = Module(new MemoryOrderTracker(p,
+    val queue = Module(new MemoryIssueQueue(p, p.memoryIssueQueueDepth))
+    private val tracker = Module(new MemoryOrderTracker(p, p.memoryOrderTrackerDepth,
         completionPorts = if (p.enableMatrix) 3 else 2))
     io.queueCapacity := queue.io.nSpace
     io.pending := queue.io.pending
@@ -66,7 +66,7 @@ class MemoryIssueUnit(p: Parameters) extends Module {
     io.tmaIssue.valid := queue.io.issue.valid && selected.isTma
     io.tmaIssue.bits := MemoryIssueEntry.toTma(selected, p)
     // Commands that have left the issue queue must still keep fences/WFI busy.
-    private val tmaOutstanding = RegInit(0.U(log2Ceil(p.retirementBufferSize + 1).W))
+    private val tmaOutstanding = RegInit(0.U(log2Ceil(p.lrobInstructionCapacity + 1).W))
     when(io.tmaIssue.fire =/= io.tmaComplete.valid) {
         tmaOutstanding := Mux(io.tmaIssue.fire,
             tmaOutstanding + 1.U, tmaOutstanding - 1.U)

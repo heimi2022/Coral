@@ -6,7 +6,7 @@ import cocotb
 from bazel_tools.tools.python.runfiles import runfiles
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from coralnpu_test_utils.core_mini_axi_interface import (
-    CoreMiniAxiInterface, retirement_lane_indices,
+    CoreMiniAxiInterface, RetirementTrace,
 )
 
 
@@ -206,19 +206,16 @@ async def run_matrix_mmacc_arith(dut, backpressure):
                       "LOAD C", "MATMUL", "STORE C"]
 
     async def monitor_retirement():
-        retirement_lanes = retirement_lane_indices(dut)
+        retirement_trace = RetirementTrace(dut)
         while not int(dut.io_halted.value):
             await RisingEdge(dut.io_aclk)
             assert not int(dut.io_fault.value), "CPU fault during matrix arithmetic test"
-            for lane in retirement_lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                pc = int(getattr(dut, prefix + "_bits_pc").value)
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                pc = retirement.pc
+                inst = retirement.inst
                 if (inst & 0x7F) != 0x2B:
                     continue
-                assert not int(getattr(dut, prefix + "_bits_trap").value), (
+                assert not retirement.trap, (
                     f"Matrix instruction trapped at {pc:#x}: {inst:#010x}"
                 )
                 uop = (inst >> 26) & 0x3

@@ -13,7 +13,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
 from bazel_tools.tools.python.runfiles import runfiles
 from coralnpu_test_utils.core_mini_axi_interface import (
-    CoreMiniAxiInterface, retirement_lane_indices,
+    CoreMiniAxiInterface, RetirementTrace,
 )
 
 
@@ -137,7 +137,7 @@ async def run_dtcm_gemm(dut, high_address=False):
     counts = Counter()
     c_registers = {kind: [] for kind in ("MZERO", "MATMUL", "STORE C")}
     matmul_ab_registers = []
-    lanes = retirement_lane_indices(dut)
+    retirement_trace = RetirementTrace(dut)
     running = True
 
     async def monitor():
@@ -146,11 +146,8 @@ async def run_dtcm_gemm(dut, high_address=False):
             await RisingEdge(dut.io_aclk)
             cycles += 1
             assert not int(dut.io_fault.value), "CPU fault during DTCM GEMM"
-            for lane in lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if not int(getattr(dut, prefix + "_valid").value):
-                    continue
-                inst = int(getattr(dut, prefix + "_bits_inst").value)
+            for _, retirement in retirement_trace.sample():
+                inst = retirement.inst
                 if inst & 0x7f != 0x2b:
                     continue
                 uop = (inst >> 26) & 3
@@ -299,16 +296,12 @@ async def c_api_dtcm_stct(dut):
     running = True
 
     async def monitor_retirement():
+        retirement_trace = RetirementTrace(dut)
         while running:
             await RisingEdge(dut.io_aclk)
             assert not int(dut.io_fault.value), "CPU fault during ST_CT test"
-            for lane in retirement_lane_indices(dut):
-                prefix = f"io_debug_rb_inst_{lane}"
-                if int(getattr(dut, prefix + "_valid").value):
-                    retired.append((
-                        int(getattr(dut, prefix + "_bits_pc").value),
-                        int(getattr(dut, prefix + "_bits_inst").value),
-                    ))
+            for _, retirement in retirement_trace.sample():
+                retired.append((retirement.pc, retirement.inst))
 
     monitor_task = cocotb.start_soon(monitor_retirement())
     await core.execute_from(entry)

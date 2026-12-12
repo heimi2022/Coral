@@ -12,7 +12,7 @@
 > outstanding、4KB 拆分或读错误排空。完成以最后一次矩阵寄存器写入为准。
 >
 > 当前独立验证入口：`bash tests/cocotb/run_matrix_dma_dtcm_load.sh`。
-> 原 `run_matrix_dma_load_overlap.sh` 转发到该入口。
+> 旧入口已删除，请直接使用上述 DTCM LOAD 脚本。
 > MatrixCore 与实际 DTCM 的集成验证入口：
 > `bash tests/cocotb/run_matrix_core_dtcm_load.sh`。
 > 本次 64B 对齐和单级数据流水简化尚未运行测试；现有测试中的非对齐、短 stride 等场景
@@ -71,12 +71,7 @@ fault 标志污染。PC 按命令顺序匹配；故障地址仍沿用现有的�
 
 ## 验证与复测
 
-独立测试无需 CPU/Chisel 重新生成，依赖本机 `iverilog` 和 `vvp`：
-
-```bash
-cd /home/wjj/2-NPU/coralnpu
-bash tests/cocotb/run_matrix_dma_load_overlap.sh
-```
+以下为旧 AXI LOAD 的历史验证结果，不适用于当前 DTCM LOAD。
 
 读深度 4、16 各运行 16 个场景，均已通过。检查包括跨 LOAD 的 AR
 提前发射、outstanding 上限、4 条命令容量及反压、AR 背压稳定性、

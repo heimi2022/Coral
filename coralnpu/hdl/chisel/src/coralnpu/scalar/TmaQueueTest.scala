@@ -31,7 +31,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
 
   // Connect the actual Dispatch and Regfile, rather than fabricating bus operands.
   class IngressTester(extensions: Boolean, loadOnly: Boolean = false) extends Module {
-    private val p = parameters(extensions)
+    val p = parameters(extensions)
     val io = IO(new Bundle {
       val inst = Vec(p.instructionLanes, Flipped(Decoupled(new FetchInstruction(p))))
       val enabled = Input(Bool())
@@ -42,7 +42,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
       val writeData = Input(UInt(32.W))
       val markValid = Input(Bool())
       val markAddr = Input(UInt(5.W))
-      val capacity = Output(UInt(4.W))
+      val capacity = Output(UInt(p.memoryIssueQueueCountWidth.W))
       val enqueued = Output(Bool())
       val head = Output(new TmaCommand(p))
       val headIsTma = Output(Bool())
@@ -215,7 +215,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
         }
         dut.io.inst(0).valid.poke(false.B)
         dut.clock.step(8)
-        dut.io.capacity.expect(5.U)
+        dut.io.capacity.expect((dut.p.memoryIssueQueueDepth - 3).U)
         dut.io.candidateValid.expect(false.B)
         dut.io.tma.ready.poke(true.B)
         var issued = 0
@@ -241,7 +241,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.clock.step()
         }
         assert(released.toSeq == Seq(8, 9))
-        dut.io.capacity.expect(8.U)
+        dut.io.capacity.expect(dut.p.memoryIssueQueueDepth.U)
       }
     }
 
@@ -277,7 +277,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.clock.step()
         }
         assert(seen)
-        dut.io.capacity.expect(8.U)
+        dut.io.capacity.expect(dut.p.memoryIssueQueueDepth.U)
         dut.io.tmaActive.expect(true.B)
 
         // A load overlaps the data slot; a store overlaps the descriptor slot.
@@ -312,7 +312,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.clock.step()
         }
         assert(released.toSeq == Seq(8, 9))
-        dut.io.capacity.expect(8.U)
+        dut.io.capacity.expect(dut.p.memoryIssueQueueDepth.U)
       }
     }
 
@@ -344,6 +344,15 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.io.command.robAge.position.expect(true.B)
           dut.clock.step()
         }
+
+        val p = parameters(extensions)
+        val layout = CoralMemoryMap(p.itcmSizeKBytes, p.dtcmSizeKBytes)
+        val end = layout.dtcmBase + layout.dtcmBytes
+        dut.io.rs1.poke(rs1(end - 64, end - 64).U)
+        dut.io.rs2.poke(rs2(1, 1, 1).U)
+        dut.io.entry.localDtcm.expect(true.B)
+        dut.io.rs2.poke(rs2(2, 1, 1).U)
+        dut.io.entry.localDtcm.expect(false.B)
       }
     }
 
@@ -397,7 +406,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
         dut.clock.step()
         dut.io.inst(0).valid.poke(false.B)
         dut.io.inst(1).valid.poke(false.B)
-        dut.io.capacity.expect(7.U)
+        dut.io.capacity.expect((dut.p.memoryIssueQueueDepth - 1).U)
         dut.io.headIsTma.expect(true.B)
         dut.io.head.dtcmLine.expect((0x10080 >> 6).U)
         dut.io.head.descriptorLine.expect((0x110040 >> 6).U)
@@ -412,7 +421,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
         write(dut, 6, rs2(16, 64, 8))
         // Fill all remaining slots, alternating directions; TMA must not issue yet.
         dut.io.inst(0).valid.poke(true.B)
-        for (i <- 1 until 8) {
+        for (i <- 1 until dut.p.memoryIssueQueueDepth) {
           age(dut.io.age, 83 + i)
           dut.io.inst(0).bits.inst.poke(instruction(i & 1).U)
           dut.io.inst(0).ready.expect(true.B)
@@ -420,22 +429,22 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.io.lsuValid.expect(false.B)
           dut.io.matrixValid.expect(false.B)
           dut.clock.step()
-          dut.io.capacity.expect((7 - i).U)
+          dut.io.capacity.expect((dut.p.memoryIssueQueueDepth - 1 - i).U)
         }
         dut.io.inst(0).ready.expect(false.B)
         dut.io.enqueued.expect(false.B)
         dut.clock.step(3)
         dut.io.capacity.expect(0.U)
         dut.io.inst(0).valid.poke(false.B)
-        // The visible TMA entries are reserved; later entries wait outside the
-        // queue's three-entry Tracker lookahead window.
+        // The visible entries are reserved; later entries wait outside the
+        // queue's eight-entry Tracker lookahead window.
         dut.io.candidateValid.expect(false.B)
         dut.io.lsuValid.expect(false.B)
         dut.io.matrixValid.expect(false.B)
       }
     }
 
-    s"Keep younger loads behind a queued DTCM-to-DDR TMA, extensions=$extensions" in {
+    s"Keep external loads behind a queued DTCM-to-DDR TMA, extensions=$extensions" in {
       simulate(new IngressTester(extensions)) { dut =>
         initialize(dut)
         write(dut, 5, rs1(0x80000, 0x11ffc0))
@@ -453,8 +462,9 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
         dut.io.head.strideLines.expect(16.U)
         dut.io.head.rows.expect(64.U)
         dut.io.head.rowBlocks.expect(8.U)
-        // Independent scalar LW may be reserved, but must not issue past TMA.
-        write(dut, 7, 0x20000)
+        // The Tracker does not know the TMA's descriptor-backed DDR range.
+        // Keep an external scalar load ordered until that TMA completes.
+        write(dut, 7, 0x20000000)
         age(dut.io.age, 8)
         dut.io.inst(0).bits.inst.poke(0x0003a503.U) // lw a0, 0(x7)
         dut.io.inst(0).valid.poke(true.B)
@@ -462,7 +472,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
         dut.io.enqueued.expect(false.B)
         dut.clock.step()
         dut.io.inst(0).valid.poke(false.B)
-        dut.io.capacity.expect(6.U)
+        dut.io.capacity.expect((dut.p.memoryIssueQueueDepth - 2).U)
         dut.io.candidateValid.expect(true.B)
         dut.io.lsuValid.expect(false.B)
         dut.io.matrixValid.expect(false.B)
@@ -473,7 +483,7 @@ class TmaQueueSpec extends AnyFreeSpec with ChiselSim {
           dut.io.matrixValid.expect(false.B)
           dut.clock.step()
         }
-        dut.io.capacity.expect(6.U)
+        dut.io.capacity.expect((dut.p.memoryIssueQueueDepth - 2).U)
       }
     }
   }

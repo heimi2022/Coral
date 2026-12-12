@@ -68,7 +68,7 @@ are outside the interval. Utilization is `M*K*N / cycles / 1024`, relative to
 the 32 x 32 PE peak. It is logical throughput, not per-PE active-time sampling.
 The 2 ns simulation clock does not establish physical timing closure.
 
-The former `run_matrix_gemm_wave.sh` is an AXI-memory benchmark for
-512 x 128 x 512 and is not compatible with the removed matrix AXI master.
+The former `run_matrix_gemm_wave.sh` has been removed: it required the
+matrix AXI master. Use `run_tma_dramsim3_gemm.sh` for the current DDR GEMM.
 Its dimensions, memory backend and launch overhead differ from this test, so
 the resulting percentages cannot be compared as an isolated RTL speedup.

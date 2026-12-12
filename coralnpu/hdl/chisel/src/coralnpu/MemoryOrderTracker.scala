@@ -5,8 +5,9 @@ import chisel3.util._
 
 object MemoryOrderTracker {
   // 地址范围使用本地内存映射的地址位宽，避免使用完整 32 位地址比较器。
-  val DefaultDepth = 8
   val AddressBits = CoralMemoryMap.AddressBits
+  // 右开终点允许等于地址空间大小，需比起点多保留一位。
+  val EndBits = AddressBits + 1
 }
 
 /**
@@ -19,13 +20,15 @@ class MemoryOrderRequest(p: Parameters) extends Bundle {
   val robAge = new RobAge(p)
   // Store 会影响后续 Load；Load-Load 不需要顺序阻塞。
   val isStore = Bool()
+  // ST_C/ST_CT stores are serialized by MatrixDmaStore after command acceptance.
+  val isMatrixCStore = Bool()
   // false 表示本条指令没有实际的内存访问，例如 vl=0。
   val hasAccess = Bool()
   // Indexed 指令在整个执行期间保持未知地址，直到 complete 释放记录。
   val addressKnown = Bool()
-  // 范围端点均为包含式地址。
+  // 左闭右开字节范围 [rangeStart, rangeEnd)。
   val rangeStart = UInt(MemoryOrderTracker.AddressBits.W)
-  val rangeEnd = UInt(MemoryOrderTracker.AddressBits.W)
+  val rangeEnd = UInt(MemoryOrderTracker.EndBits.W)
   // 可选的只读描述符 64B 行号，避免再保存字节范围起止地址。
   val secondaryValid = Bool()
   val secondaryLine = UInt((MemoryOrderTracker.AddressBits - 6).W)
@@ -52,9 +55,9 @@ class MemoryOrderTrackerIO(p: Parameters, depth: Int, completionPorts: Int) exte
 
 /**
   * Tracks queued reservations and issued memory operations until completion.
-  * Ranges are inclusive byte addresses in the compact local memory map.
+  * Ranges are half-open byte intervals in the compact local memory map.
   */
-class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultDepth,
+class MemoryOrderTracker(p: Parameters, depth: Int,
                          completionPorts: Int = 1) extends Module {
     require(depth > 0 && completionPorts > 0)
 
@@ -66,11 +69,13 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
     private val ages = Reg(Vec(depth, new RobAge(p)))
     // 已登记操作是否为 Store，登记后保持到完成。
     private val stores = Reg(Vec(depth, Bool()))
+    // Marks C-store records already accepted by the serial MatrixDmaStore path.
+    private val matrixCStores = Reg(Vec(depth, Bool()))
     // 以下字段组成内存依赖检查所需的地址摘要。
     private val hasAccess = Reg(Vec(depth, Bool()))
     private val addressKnown = Reg(Vec(depth, Bool()))
     private val rangeStarts = Reg(Vec(depth, UInt(MemoryOrderTracker.AddressBits.W)))
-    private val rangeEnds = Reg(Vec(depth, UInt(MemoryOrderTracker.AddressBits.W)))
+    private val rangeEnds = Reg(Vec(depth, UInt(MemoryOrderTracker.EndBits.W)))
     // true 表示操作已登记，但还没有真正送入 LSU 或 MatrixDma。
     private val queued = RegInit(VecInit.fill(depth)(false.B))
 
@@ -91,25 +96,29 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
       freeSlots(i) && i.U =/= allocIndex))
     private val secondAllocIndex = PriorityEncoder(secondFreeSlots.asUInt)
 
+    private val descriptorStart = Cat(io.candidate.bits.request.secondaryLine, 0.U(6.W))
+    private val descriptorEnd = descriptorStart +& 64.U
+
     private val conflicts = (0 until depth).map { i =>
         // 严格的年龄比较会自然排除重查项自身，无需额外的槽位标识。
         val older = valid(i) && !completeMatches(i) &&
         RobAge.olderThan(ages(i), io.candidate.bits.request.robAge)
         val candidate = io.candidate.bits.request
-        val primaryStartLine = rangeStarts(i)(MemoryOrderTracker.AddressBits - 1, 6)
-        val primaryEndLine = rangeEnds(i)(MemoryOrderTracker.AddressBits - 1, 6)
         val primaryOverlap = candidate.hasAccess && hasAccess(i) &&
             (!candidate.addressKnown || !addressKnown(i) ||
-                (rangeStarts(i) <= candidate.rangeEnd &&
-                    candidate.rangeStart <= rangeEnds(i)))
+                (rangeStarts(i) < candidate.rangeEnd &&
+                    candidate.rangeStart < rangeEnds(i)))
         val candidateSecondaryOverlap = candidate.secondaryValid && hasAccess(i) &&
             (!addressKnown(i) ||
-                (primaryStartLine <= candidate.secondaryLine &&
-                    candidate.secondaryLine <= primaryEndLine))
+                (rangeStarts(i) < descriptorEnd && descriptorStart < rangeEnds(i)))
+        // Once an older C store is accepted by MatrixDmaStore, its FIFO keeps
+        // it ahead of younger C stores and the engine executes them serially.
+        // Do not let its conservative strided envelope serialize that pair.
         // Stored descriptors already occupy ordinary range slots. Compare each
         // slot against the candidate's data range and optional read-only line.
         val dataDataConflict = primaryOverlap &&
-            (stores(i) || candidate.isStore)
+            (stores(i) || candidate.isStore) &&
+            !(candidate.isMatrixCStore && matrixCStores(i) && !queued(i))
         val olderDataCandidateSecondaryConflict = candidateSecondaryOverlap && stores(i)
         older && (dataDataConflict || olderDataCandidateSecondaryConflict)
     }.reduce(_ || _)
@@ -135,12 +144,11 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
     val allocSecondary = allocate && io.candidate.bits.request.secondaryValid &&
       secondAllocIndex === i.U
     val allocMatches = allocPrimary || allocSecondary
-    val descriptorStart = Cat(io.candidate.bits.request.secondaryLine, 0.U(6.W))
-    val descriptorEnd = descriptorStart + 63.U
     when(allocMatches) {
       valid(i) := true.B
       ages(i) := io.candidate.bits.request.robAge
       stores(i) := Mux(allocPrimary, io.candidate.bits.request.isStore, false.B)
+      matrixCStores(i) := allocPrimary && io.candidate.bits.request.isMatrixCStore
     }.elsewhen(completeMatches(i)) {
       // 完成记录只清除 valid；槽位的旧数据无需额外清零。
       valid(i) := false.B
@@ -171,8 +179,11 @@ class MemoryOrderTracker(p: Parameters, depth: Int = MemoryOrderTracker.DefaultD
 
   when(allocate) {
     assert(hasEnoughSlots)
-    assert(!io.candidate.bits.request.addressKnown ||
-      io.candidate.bits.request.rangeStart <= io.candidate.bits.request.rangeEnd)
+    when(io.candidate.bits.request.hasAccess && io.candidate.bits.request.addressKnown) {
+      assert(io.candidate.bits.request.rangeStart < io.candidate.bits.request.rangeEnd)
+      assert(io.candidate.bits.request.rangeEnd <=
+        (BigInt(1) << MemoryOrderTracker.AddressBits).U)
+    }
   }
 
   when(promote) {

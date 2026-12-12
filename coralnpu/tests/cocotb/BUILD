@@ -529,27 +529,43 @@ cocotb_test_suite(
     },
 )
 
-coralnpu_v2_binary(
-    name = "matrix_tma_dramsim3_gemm_program",
+template_rule(
+    coralnpu_v2_binary,
+    {
+        name: {
+            "itcm_size_kbytes": itcm,
+            "defines": ["GEMM_K=%d" % k],
+            "deps": ["//sw/lib/gemm:coral_matrix_gemm_ddr"],
+        }
+        for name, itcm, k in [
+            ("matrix_tma_dramsim3_gemm_program", 8, 128),
+            ("matrix_tma_dramsim3_gemm_itcm64_program", 64, 128),
+            ("matrix_tma_dramsim3_gemm_k256_program", 64, 256),
+        ]
+    },
     srcs = ["matrix_tma_dramsim3_gemm_program.cc"],
     dtcm_size_kbytes = 1088,
     scalar_dtcm_size_kbytes = 64,
-    hdrs = [
-        "//include:coral_tma.h",
-        "//include:coral_matrix.h",
-        "//include:coral_matrix_gemm.h",
-        "//include:coral_matrix_tiling.h",
-    ],
 )
 
-verilator_cocotb_model(
-    name = "matrix_tma_dramsim3_gemm_model",
+MATRIX_ITCM64_TOP = "MatrixCoreMini_ITCM64KB_DTCM1088KBAxi"
+
+template_rule(
+    verilator_cocotb_model,
+    {
+        "matrix_tma_dramsim3_gemm_model": {
+            "hdl_toplevel": "MatrixCoreMiniAxi",
+            "verilog_source": "//hdl/chisel/src/coralnpu:MatrixCoreMiniAxi.sv",
+        },
+        "matrix_tma_dramsim3_gemm_itcm64_model": {
+            "hdl_toplevel": MATRIX_ITCM64_TOP,
+            "verilog_source": "//hdl/chisel/src/coralnpu:" + MATRIX_ITCM64_TOP + ".sv",
+        },
+    },
     trace = False,
     make_args = ["OPT_FAST=-O0"],
     make_jobs = 1,
     cflags = [flag for flag in VERILATOR_BUILD_ARGS if flag != "-DZVE32F_ON"] + ["-Wno-fatal"],
-    hdl_toplevel = "MatrixCoreMiniAxi",
-    verilog_source = "//hdl/chisel/src/coralnpu:MatrixCoreMiniAxi.sv",
     vlt_tpl = "//tests/cocotb/performance:matrix_dtcm_gemm.vlt.tpl",
 )
 
@@ -601,6 +617,25 @@ coralnpu_v2_binary(
     dtcm_size_kbytes = 1088,
     scalar_dtcm_size_kbytes = 64,
     hdrs = ["//include:coral_matrix.h"],
+)
+
+cocotb_test_suite(
+    name = "matrix_tma_dramsim3_gemm_itcm64",
+    simulators = ["verilator"],
+    testcases = ["c_api_tma_dramsim3_gemm", "c_api_tma_dramsim3_gemm_k256", "itcm64_high_address_fetch"],
+    verilator_model = ":matrix_tma_dramsim3_gemm_itcm64_model",
+    tests_kwargs = {
+        "hdl_toplevel": MATRIX_ITCM64_TOP,
+        "waves": False,
+        "seed": "42",
+        "test_module": ["matrix_tma_dramsim3_gemm_test.py"],
+        "deps": ["//coralnpu_test_utils:core_mini_axi_sim_interface"],
+        "data": [
+            ":matrix_tma_dramsim3_gemm_itcm64_program",
+            ":matrix_tma_dramsim3_gemm_k256_program",
+        ],
+        "size": "large",
+    },
 )
 
 cocotb_test_suite(

@@ -33,6 +33,8 @@ struct DebugIO {
   sc_signal<sc_logic> dispatch_1_instFire;
   sc_signal<sc_logic> dispatch_2_instFire;
   sc_signal<sc_logic> dispatch_3_instFire;
+  sc_signal<sc_lv<KP_robAgeIndexWidth>> dispatch_robAge_index[KP_instructionLanes];
+  sc_signal<sc_logic> dispatch_robAge_position[KP_instructionLanes];
   sc_signal<sc_lv<32>> dispatch_0_instAddr;
   sc_signal<sc_lv<32>> dispatch_1_instAddr;
   sc_signal<sc_lv<32>> dispatch_2_instAddr;
@@ -81,6 +83,9 @@ struct DebugIO {
   // Retirement Buffer signals
 #define DECL_RB_SIGNALS(x) \
   sc_signal<sc_logic> rb_inst_##x##_valid; \
+  sc_signal<sc_lv<KP_robAgeIndexWidth>> rb_inst_##x##_bits_age_index; \
+  sc_signal<sc_logic> rb_inst_##x##_bits_age_position; \
+  sc_signal<sc_logic> rb_inst_##x##_bits_compressed; \
   sc_signal<sc_lv<32>> rb_inst_##x##_bits_pc; \
   sc_signal<sc_lv<32>> rb_inst_##x##_bits_inst; \
   sc_signal<sc_lv<KP_retirementBufferIdxWidth>> rb_inst_##x##_bits_idx; \
@@ -95,6 +100,14 @@ struct DebugIO {
   DECL_RB_SIGNALS(5)
   DECL_RB_SIGNALS(6)
   DECL_RB_SIGNALS(7)
+  DECL_RB_SIGNALS(8)
+  DECL_RB_SIGNALS(9)
+  DECL_RB_SIGNALS(10)
+  DECL_RB_SIGNALS(11)
+  DECL_RB_SIGNALS(12)
+  DECL_RB_SIGNALS(13)
+  DECL_RB_SIGNALS(14)
+  DECL_RB_SIGNALS(15)
 #undef DECL_RB_SIGNALS
 };
 

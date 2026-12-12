@@ -31,10 +31,25 @@ class MatrixMemoryOrderRangeSpec extends AnyFreeSpec with ChiselSim {
 
       dut.io.request.rangeStart.expect(0x20000.U)
       dut.io.request.rangeEnd.expect((0x20000 + 32 * 256).U)
+      dut.io.request.isMatrixCStore.expect(true.B)
 
       dut.io.entry.op.poke(MatrixMemOp.ST_CT.asUInt)
       dut.io.request.rangeStart.expect(0x20000.U)
       dut.io.request.rangeEnd.expect((0x20000 + 64 * 256).U)
+      dut.io.request.isMatrixCStore.expect(true.B)
+
+      val limit = 1 << MemoryOrderTracker.AddressBits
+      dut.io.entry.addr.poke((limit - 64 * 256).U)
+      dut.io.request.addressKnown.expect(true.B)
+      dut.io.request.rangeEnd.expect(limit.U)
+      dut.io.entry.addr.poke((limit - 64 * 256 + 64).U)
+      dut.io.request.addressKnown.expect(false.B)
+      dut.io.entry.data.poke(65535.U)
+      dut.io.request.addressKnown.expect(false.B)
+      dut.io.entry.addr.poke(0.U)
+      dut.io.entry.data.poke(32768.U)
+      dut.io.request.addressKnown.expect(true.B)
+      dut.io.request.rangeEnd.expect(limit.U)
     }
   }
 }

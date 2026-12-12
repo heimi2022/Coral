@@ -8,7 +8,7 @@ import numpy as np
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 from coralnpu_test_utils.core_mini_axi_interface import (
-    CoreMiniAxiInterface, retirement_lane_indices,
+    CoreMiniAxiInterface, RetirementTrace,
 )
 
 
@@ -91,7 +91,7 @@ class DdrModel:
         return self.memory.get(address, block_data(address))
 
     async def run(self):
-        lanes = retirement_lane_indices(self.dut)
+        retirement_trace = RetirementTrace(self.dut)
         response_active = False
         b_active = False
         aw_stalled = None
@@ -161,15 +161,13 @@ class DdrModel:
                 data, strobe, last = w_payload
                 assert strobe == (1 << 64) - 1
                 assert last == int(beat + 1 == beats), "Incorrect WLAST"
-            for lane in lanes:
-                prefix = f"io_debug_rb_inst_{lane}"
-                if int(getattr(self.dut, prefix + "_valid").value):
-                    inst = int(getattr(self.dut, prefix + "_bits_inst").value)
-                    pc = int(getattr(self.dut, prefix + "_bits_pc").value)
-                    self.recent_retirements.append((hex(pc), hex(inst)))
-                    if inst & 0x7f == 0x0b:
-                        trap = int(getattr(self.dut, prefix + "_bits_trap").value)
-                        (self.traps if trap else self.retired).append(inst)
+            for _, retirement in retirement_trace.sample():
+                inst = retirement.inst
+                pc = retirement.pc
+                self.recent_retirements.append((hex(pc), hex(inst)))
+                if inst & 0x7f == 0x0b:
+                    trap = retirement.trap
+                    (self.traps if trap else self.retired).append(inst)
             await RisingEdge(self.dut.io_aclk)
             if returned:
                 self.responses += 1

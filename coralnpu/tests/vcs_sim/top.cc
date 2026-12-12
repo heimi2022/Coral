@@ -30,6 +30,14 @@ sc_top::sc_top(sc_core::sc_module_name name)
   core.io_debug_dispatch_1_instFire(debug.dispatch_1_instFire);
   core.io_debug_dispatch_2_instFire(debug.dispatch_2_instFire);
   core.io_debug_dispatch_3_instFire(debug.dispatch_3_instFire);
+#define BIND_DISPATCH_AGE(x) \
+  core.io_debug_dispatch_##x##_robAge_index(debug.dispatch_robAge_index[x]); \
+  core.io_debug_dispatch_##x##_robAge_position(debug.dispatch_robAge_position[x]);
+  BIND_DISPATCH_AGE(0)
+  BIND_DISPATCH_AGE(1)
+  BIND_DISPATCH_AGE(2)
+  BIND_DISPATCH_AGE(3)
+#undef BIND_DISPATCH_AGE
   core.io_debug_dispatch_0_instAddr(debug.dispatch_0_instAddr);
   core.io_debug_dispatch_1_instAddr(debug.dispatch_1_instAddr);
   core.io_debug_dispatch_2_instAddr(debug.dispatch_2_instAddr);
@@ -86,6 +94,9 @@ sc_top::sc_top(sc_core::sc_module_name name)
 
 #define BIND_RB_SIGNALS(x) \
   core.io_debug_rb_inst_##x##_valid(debug.rb_inst_##x##_valid); \
+  core.io_debug_rb_inst_##x##_bits_age_index(debug.rb_inst_##x##_bits_age_index); \
+  core.io_debug_rb_inst_##x##_bits_age_position(debug.rb_inst_##x##_bits_age_position); \
+  core.io_debug_rb_inst_##x##_bits_compressed(debug.rb_inst_##x##_bits_compressed); \
   core.io_debug_rb_inst_##x##_bits_pc(debug.rb_inst_##x##_bits_pc); \
   core.io_debug_rb_inst_##x##_bits_inst(debug.rb_inst_##x##_bits_inst); \
   core.io_debug_rb_inst_##x##_bits_idx(debug.rb_inst_##x##_bits_idx); \
@@ -100,6 +111,14 @@ sc_top::sc_top(sc_core::sc_module_name name)
   BIND_RB_SIGNALS(5)
   BIND_RB_SIGNALS(6)
   BIND_RB_SIGNALS(7)
+  BIND_RB_SIGNALS(8)
+  BIND_RB_SIGNALS(9)
+  BIND_RB_SIGNALS(10)
+  BIND_RB_SIGNALS(11)
+  BIND_RB_SIGNALS(12)
+  BIND_RB_SIGNALS(13)
+  BIND_RB_SIGNALS(14)
+  BIND_RB_SIGNALS(15)
 #undef BIND_RB_SIGNALS
   // AR
   core.io_axi_master_read_addr_ready(master_arready_4);

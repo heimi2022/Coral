@@ -283,7 +283,7 @@ class Dispatch(p: Parameters) extends Module {
 
         // LSU interface.
         val lsu = Vec(p.instructionLanes, Decoupled(new LsuCmd(p)))
-        val lsuQueueCapacity = Input(UInt(4.W))
+        val lsuQueueCapacity = Input(UInt(p.memoryIssueQueueCountWidth.W))
 
         // Multiplier interface.
         val mlu = Vec(p.instructionLanes, Decoupled(new MluCmd))
@@ -303,7 +303,7 @@ class Dispatch(p: Parameters) extends Module {
 
         val fbusPortAddr = Option.when(p.enableFloat)(Output(UInt(5.W)))
 
-        val retirement_buffer_nSpace = Input(UInt(log2Ceil(p.retirementBufferSize + 1).W))
+        val retirement_buffer_nSpace = Input(UInt(log2Ceil(p.lrobInstructionCapacity + 1).W))
         val robAge = Input(Vec(p.instructionLanes, new RobAge(p)))
         val retirement_buffer_empty = Input(Bool())
         val retirement_buffer_trap_pending = Input(Bool())
@@ -480,7 +480,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     val isLsuCount = isLsu.scan(0.U(4.W))(_+_)
     val lsuInterlock =
         (0 until p.instructionLanes).map(
-            i => isLsuCount(i) < io.lsuQueueCapacity)
+            i => !isLsu(i) || isLsuCount(i) < io.lsuQueueCapacity)
 
     // ---------------------------------------------------------------------------
     // Undef

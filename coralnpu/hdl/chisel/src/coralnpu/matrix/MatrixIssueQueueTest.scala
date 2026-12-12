@@ -20,24 +20,27 @@ class MatrixIssueQueueSpec extends AnyFreeSpec with ChiselSim {
     p
   }
 
-  class Tester extends Module {
+  class Tester(depth: Int = 4) extends Module {
     private val p = parameters()
+    private val lookahead = math.min(p.matrixIssueLookahead, depth)
+    private val robAgeBits = (new RobAge(p)).getWidth
     val io = IO(new Bundle {
       val matmulEnq = Flipped(Valid(new MatrixInstCmd(p)))
       val zeroEnq = Flipped(Valid(new MatrixZeroCmd(p)))
       val enqReady = Output(Bool())
       val matmulDeq = Decoupled(new MatrixInstCmd(p))
       val zeroDeq = Decoupled(new MatrixZeroCmd(p))
-      val completed = Flipped(Valid(UInt(7.W)))
+      val completed = Flipped(Valid(UInt(robAgeBits.W)))
       // A command in the separate memory queue can block compute candidates.
       val memoryAllocated = Flipped(Valid(new MatrixMemCmd(p)))
-      val memoryIssued = Flipped(Valid(UInt(7.W)))
-      val queryMask = Input(UInt(3.W))
+      val memoryIssued = Flipped(Valid(UInt(robAgeBits.W)))
+      val queryMask = Input(UInt(lookahead.W))
       val empty = Output(Bool())
       val active = Output(Bool())
     })
-    val queue = Module(new MatrixIssueQueue(p, 4))
-    val scoreboard = Module(new MatrixScoreboard(p, 8, 3, issuePorts = 2))
+    val queue = Module(new MatrixIssueQueue(p, depth))
+    val scoreboard = Module(new MatrixScoreboard(p, math.max(8, 2 * depth), lookahead,
+      issuePorts = 2))
     io.enqReady := queue.io.enqReady && !scoreboard.io.isFull && !io.memoryAllocated.valid
     queue.io.matmulEnq := io.matmulEnq
     queue.io.matmulEnq.valid := io.matmulEnq.valid && io.enqReady
@@ -48,7 +51,7 @@ class MatrixIssueQueueSpec extends AnyFreeSpec with ChiselSim {
     io.empty := queue.io.empty
     io.active := queue.io.active
     scoreboard.io.candidates := queue.io.candidates
-    for (q <- 0 until 3) {
+    for (q <- 0 until lookahead) {
       queue.io.issueAllowed(q) := scoreboard.io.issueAllowed(q) && io.queryMask(q)
     }
     queue.io.scoreboardPending := scoreboard.io.hasPending
@@ -123,7 +126,7 @@ class MatrixIssueQueueSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
-  for (depth <- Seq(1, 3, 8)) {
+  for (depth <- Seq(1, 3, 8, 16)) {
     s"Preserve window contents against a software model at depth $depth" in {
       simulate(new MatrixIssueWindow(windowEntryBits, depth, depth)) { dut =>
         dut.io.enq.valid.poke(false.B)
@@ -174,7 +177,7 @@ class MatrixIssueQueueSpec extends AnyFreeSpec with ChiselSim {
     dut.io.memoryAllocated.bits.shape.cols.poke(32.U)
     dut.io.memoryIssued.valid.poke(false.B)
     dut.io.memoryIssued.bits.poke(0.U)
-    dut.io.queryMask.poke(7.U)
+    dut.io.queryMask.poke(((BigInt(1) << dut.io.queryMask.getWidth) - 1).U)
   }
 
   private def matmul(dut: Tester, id: Int, reg: Int = 4): Unit = {
@@ -281,6 +284,43 @@ class MatrixIssueQueueSpec extends AnyFreeSpec with ChiselSim {
       dut.io.active.expect(true.B)
       for (i <- 0 until 4) complete(dut, i)
       dut.io.active.expect(false.B)
+    }
+  }
+
+  "Scan only the oldest eight entries of a sixteen-entry queue" in {
+    simulate(new Tester(16)) { dut =>
+      initialize(dut)
+      dut.io.queryMask.poke(0.U)
+      for (i <- 0 until 15) zero(dut, i, if (i == 7) 5 else 4)
+      zero(dut, 15, 6)
+      dut.io.enqReady.expect(false.B)
+      dut.io.zeroDeq.ready.poke(false.B)
+      dut.io.queryMask.poke((BigInt(1) << 7).U)
+      for (_ <- 0 until 3) {
+        dut.io.zeroDeq.valid.expect(true.B)
+        dut.io.zeroDeq.bits.robAge.index.expect(7.U)
+        dut.io.zeroDeq.bits.md.expect(5.U)
+        dut.clock.step()
+      }
+      dut.io.zeroDeq.ready.poke(true.B)
+      dut.clock.step()
+      dut.io.enqReady.expect(true.B)
+      // The independent youngest ZERO remains outside the visible window.
+      dut.io.zeroDeq.valid.expect(false.B)
+      dut.clock.step(3)
+      for (i <- 0 until 7) {
+        dut.io.queryMask.poke(1.U)
+        dut.io.zeroDeq.valid.expect(true.B)
+        dut.io.zeroDeq.bits.robAge.index.expect(i.U)
+        dut.clock.step()
+        dut.io.queryMask.poke(0.U)
+        complete(dut, i)
+      }
+      // Removing eight older entries brings the youngest ZERO into slot seven.
+      dut.io.queryMask.poke((BigInt(1) << 7).U)
+      dut.io.zeroDeq.valid.expect(true.B)
+      dut.io.zeroDeq.bits.robAge.index.expect(15.U)
+      dut.io.zeroDeq.bits.md.expect(6.U)
     }
   }
 }

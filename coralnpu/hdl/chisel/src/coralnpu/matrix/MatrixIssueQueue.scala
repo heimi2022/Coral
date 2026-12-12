@@ -72,7 +72,7 @@ class MatrixIssueQueue(p: Parameters, depth: Int) extends Module {
     private val kindBits = MatrixIssueKind.getWidth
     private val entryBits = payloadBits + kindBits
 
-    // entry: [kind:1][robAge][payload:35], 43 bits for a 64-entry ROB.
+    // entry contains the kind bit, the logical age tag, and 35 command bits.
     private val payloadLo = 0
     private val payloadHi = payloadBits - 1
     private val kindLo = payloadBits

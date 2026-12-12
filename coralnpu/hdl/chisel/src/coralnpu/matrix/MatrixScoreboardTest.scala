@@ -16,15 +16,16 @@ class MatrixScoreboardSpec extends AnyFreeSpec with ChiselSim {
   private val p = new Parameters
 
   class Tester(depth: Int = 4, issuePorts: Int = 1) extends Module {
+    private val robAgeBits = (new RobAge(p)).getWidth
     val io = IO(new Bundle {
       val allocate = Input(Bool())
       val allocInst = Input(UInt(32.W))
-      val allocAge = Input(UInt(7.W))
+      val allocAge = Input(UInt(robAgeBits.W))
       val queryInst = Input(Vec(2, UInt(32.W)))
-      val queryAge = Input(Vec(2, UInt(7.W)))
-      val issue = Flipped(Valid(UInt(7.W)))
-      val memoryIssue = Option.when(issuePorts == 2)(Flipped(Valid(UInt(7.W))))
-      val done = Flipped(Valid(UInt(7.W)))
+      val queryAge = Input(Vec(2, UInt(robAgeBits.W)))
+      val issue = Flipped(Valid(UInt(robAgeBits.W)))
+      val memoryIssue = Option.when(issuePorts == 2)(Flipped(Valid(UInt(robAgeBits.W))))
+      val done = Flipped(Valid(UInt(robAgeBits.W)))
       val allowed = Output(Vec(2, Bool()))
       val full = Output(Bool())
       val pending = Output(Bool())
@@ -257,6 +258,34 @@ class MatrixScoreboardSpec extends AnyFreeSpec with ChiselSim {
       complete(dut, 0)
       dut.io.pending.expect(true.B)
       complete(dut, 1)
+      dut.io.pending.expect(false.B)
+    }
+  }
+
+  "Fill the configured capacity and recycle its last slot on completion" in {
+    simulate(new Tester(p.matrixScoreboardDepth)) { dut =>
+      initialize(dut)
+      val depth = p.matrixScoreboardDepth
+      for (age <- 0 until depth) allocate(dut, matmul(4), age)
+      dut.io.full.expect(true.B)
+      // Ordered accumulations can all issue, even while the table is full.
+      for (age <- 0 until depth) {
+        query(dut, matmul(4), age)
+        dut.io.allowed(0).expect(true.B)
+        issue(dut, age)
+      }
+      dut.io.done.valid.poke(true.B)
+      dut.io.done.bits.poke((depth - 1).U)
+      allocate(dut, matmul(5), depth)
+      dut.io.done.valid.poke(false.B)
+      dut.io.full.expect(true.B)
+      query(dut, matmul(5), depth)
+      dut.io.allowed(0).expect(true.B)
+      issue(dut, depth)
+      complete(dut, depth)
+      dut.io.full.expect(false.B)
+      dut.io.pending.expect(true.B)
+      for (age <- 0 until depth - 1) complete(dut, age)
       dut.io.pending.expect(false.B)
     }
   }

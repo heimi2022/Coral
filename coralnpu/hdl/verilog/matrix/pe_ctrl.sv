@@ -33,7 +33,7 @@ PE 控制模块
 */
 
 module pe_ctrl #(
-    parameter int ROB_AGE_W = 7,
+    parameter int ROB_AGE_W = 9,
     parameter int MAX_ELEM_WIDTH = 8,
     parameter int ACC_WIDTH  = 32,
     parameter int TILE_COLS  = 32,

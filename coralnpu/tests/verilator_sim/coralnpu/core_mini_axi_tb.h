@@ -81,6 +81,8 @@ struct CoreMiniAxi_tb : Sysc_tb {
     sc_signal<bool> dispatch_1_instFire;
     sc_signal<bool> dispatch_2_instFire;
     sc_signal<bool> dispatch_3_instFire;
+    sc_signal<sc_bv<KP_robAgeIndexWidth>> dispatch_robAge_index[KP_instructionLanes];
+    sc_signal<bool> dispatch_robAge_position[KP_instructionLanes];
     sc_signal<sc_bv<32>> dispatch_0_instAddr;
     sc_signal<sc_bv<32>> dispatch_1_instAddr;
     sc_signal<sc_bv<32>> dispatch_2_instAddr;
@@ -142,13 +144,16 @@ struct CoreMiniAxi_tb : Sysc_tb {
 #endif
 #define RB_DEBUG_IO(x) \
   sc_signal<bool> rb_inst_##x##_valid; \
+  sc_signal<sc_bv<KP_robAgeIndexWidth>> rb_inst_##x##_bits_age_index; \
+  sc_signal<bool> rb_inst_##x##_bits_age_position; \
+  sc_signal<bool> rb_inst_##x##_bits_compressed; \
   sc_signal<sc_bv<32>> rb_inst_##x##_bits_pc; \
   sc_signal<sc_bv<32>> rb_inst_##x##_bits_inst; \
   sc_signal<sc_bv<KP_retirementBufferIdxWidth>> rb_inst_##x##_bits_idx; \
   sc_signal<sc_bv<RB_DEBUG_IO_DATA_WIDTH>> rb_inst_##x##_bits_data; \
   sc_signal<bool> rb_inst_##x##_bits_trap; \
   RB_DEBUG_IO_VECS_8(x)
-  REPEAT(RB_DEBUG_IO, KP_retirementBufferSize);
+  REPEAT(RB_DEBUG_IO, KP_retirementLanes);
 #undef RB_DEBUG_IO
 #undef RB_DEBUG_IO_VECS_8
 #undef RB_DEBUG_IO_VEC
