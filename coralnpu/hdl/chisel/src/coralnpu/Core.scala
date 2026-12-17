@@ -23,6 +23,7 @@ import java.nio.charset.{StandardCharsets}
 import coralnpu.rvv.{RvvCore}
 import _root_.circt.stage.ChiselStage
 import scala.collection.mutable.Stack
+import scala.jdk.CollectionConverters._
 import coralnpu.matrix.{MatrixCoreWrapper, MatrixDtcmIO}
 
 
@@ -104,6 +105,7 @@ object EmitCore extends App {
     var targetDir: Option[String] = None
     var useAxi = false
     var useTlul = false
+    var synthesisArchive = false
     for (arg <- args) {
         if (arg.startsWith("--enableFetchL0")) {
             p.enableFetchL0 = arg.split("=")(1).toBoolean
@@ -127,6 +129,8 @@ object EmitCore extends App {
             useAxi = true
         } else if (arg.startsWith("--useTlul")) {
             useTlul = true
+        } else if (arg == "--synthesisArchive") {
+            synthesisArchive = true
         } else if (arg.startsWith("--target-dir")) {
             targetDir = Some(arg.split("=")(1))
         } else {
@@ -184,13 +188,58 @@ object EmitCore extends App {
                 new Core(p, moduleName)
             }
 
+            // Keep synthesis packaging separate from the simulation RTL output.
+            val splitDir = if (synthesisArchive) {
+                Files.createTempDirectory(Paths.get(targetDir), coreName + "_synth_").toString
+            } else {
+                targetDir
+            }
+            val splitFirtoolOpts = if (synthesisArchive) {
+                firtoolOpts.filterNot(_.startsWith("-enable-layers=")) ++
+                    Array("--disable-layers=Verification")
+            } else {
+                firtoolOpts
+            }
             ChiselStage.emitSystemVerilogFile(
                 core2, chiselArgs.toArray ++ Array(
-                    "--split-verilog", "--target-dir", targetDir), firtoolOpts)
+                    "--split-verilog", "--target-dir", splitDir), splitFirtoolOpts)
+
+            var synthesisFiles = Set.empty[String]
+            if (synthesisArchive) {
+                def readFileList(name: String): Seq[String] =
+                    Files.readAllLines(Paths.get(splitDir, name), StandardCharsets.UTF_8)
+                        .asScala.toSeq.map(_.trim.stripPrefix("./")).filter(_.nonEmpty)
+
+                // Technology SRAM cells are resolved from .db libraries at link.
+                val macroModels = Set("Matrix_Reg_64_16B.v", "transpose_64_4B.v",
+                    "DTCM_1024_16B.v", "sram_4096_16B.v")
+                val rvvConfig = Paths.get(splitDir, "rvv_backend_config.svh")
+                val vectorFloatEnabled = Files.exists(rvvConfig) &&
+                    Files.readAllLines(rvvConfig, StandardCharsets.UTF_8).asScala.exists(
+                        _.trim.startsWith("`define ZVE32F_ON"))
+                val unusedVectorFloat = if (vectorFloatEnabled) Set.empty[String] else
+                    Set("rvv_backend_fdiv_wrapper.sv", "rvv_backend_fma.sv",
+                        "rvv_backend_fma_wrapper.sv")
+                val prelude = Seq("rvv_backend.svh", "rvv_backend_alu.svh",
+                    "rvv_backend_dispatch.svh", "rvv_backend_div.svh",
+                    "rvv_backend_pmtrdt.svh", "registers.svh", "cf_math_pkg.sv",
+                    "fpnew_pkg.sv", "defs_div_sqrt_mvp.sv")
+                    .filter(name => Files.isRegularFile(Paths.get(splitDir, name)))
+                val sources = (prelude ++ readFileList("firrtl_black_box_resource_files.f") ++
+                    readFileList("filelist.f")).distinct.filterNot(name =>
+                    name.startsWith("verification/") || name.endsWith("_sim.sv") ||
+                        macroModels.contains(name) || unusedVectorFloat.contains(name))
+                val defines = Seq("+define+SYNTHESIS") ++
+                    Option.when(p.enableRvv)("+define+VLEN_" + p.rvvVlen).toSeq
+                Files.write(Paths.get(splitDir, "synth.f"),
+                    (defines ++ Seq("+incdir+.") ++ sources).mkString("", "\n", "\n")
+                        .getBytes(StandardCharsets.UTF_8))
+                synthesisFiles = sources.toSet + "synth.f"
+            }
             val zip = new ZipOutputStream(new FileOutputStream(
                 targetDir + "/" + coreName + ".zip"))
             val dirStack = new Stack[File](1)
-            dirStack.push(new File(targetDir))
+            dirStack.push(new File(splitDir))
             println(s"target: ${targetDir}")
             while (!dirStack.isEmpty) {
             val dir = dirStack.pop()
@@ -199,8 +248,11 @@ object EmitCore extends App {
                 if (name.isDirectory()) {
                     dirStack.push(name)
                 } else {
-                    val zipName = name.getPath().replace(targetDir + "/", "")
-                    if (zipName != s"${coreName}.zip") {
+                    val zipName = name.getPath().replace(splitDir + "/", "")
+                    val includeFile = !synthesisArchive ||
+                        synthesisFiles.contains(zipName) ||
+                        (!zipName.startsWith("verification/") && zipName.endsWith(".svh"))
+                    if (zipName != s"${coreName}.zip" && includeFile) {
                         zip.putNextEntry(new ZipEntry(zipName))
                         zip.write(Files.readAllBytes(Paths.get(name.getPath())))
                         zip.closeEntry()
@@ -209,6 +261,15 @@ object EmitCore extends App {
             }
             }
             zip.close()
+            if (synthesisArchive) {
+                val paths = Files.walk(Paths.get(splitDir))
+                try {
+                    paths.iterator().asScala.toSeq.sortBy(_.getNameCount).reverse
+                        .foreach(path => Files.delete(path))
+                } finally {
+                    paths.close()
+                }
+            }
         }
 
         Files.write(

@@ -49,9 +49,9 @@ class RobAgeSpec extends AnyFreeSpec with ChiselSim {
   "use separate PROB storage and LROB age capacities" in {
     val p = new Parameters
     assert(p.retirementBufferSize == 64)
-    assert(p.lrobInstructionCapacity == 192 && p.robAgeIndexWidth == 8)
+    assert(p.lrobInstructionCapacity == 256 && p.robAgeIndexWidth == 8)
     assert(p.probSegmentCount == 16 && p.probSegmentSize == 4)
-    assert(p.probSize == 64 && p.lrobSize == 48)
+    assert(p.probSize == 64 && p.lrobSize == 64)
     assert(p.probSidWidth == 4 && p.probOffsetWidth == 2)
     assert(p.probIndexWidth == 6 && p.lrobIndexWidth == 6)
   }

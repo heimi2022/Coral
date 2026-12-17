@@ -255,7 +255,7 @@ generate
       if(w_vrf[j]&rt2rob_write_ready[j]&(!hit_waw[j])) begin
         rt2vrf_write_valid[j]           = 1'b1; 
 
-        `ifdef TB_SUPPORT
+        `ifdef RVV_RETIRE_META
         rt2vrf_write_data[j].uop_pc     = rob2rt_write_data[j].uop_pc;
         `endif
         rt2vrf_write_data[j].rt_index   = w_addr[j];
@@ -281,7 +281,7 @@ generate
         rt2frf_write_valid[j]           = w_frf[j]; 
         `endif
 
-        `ifdef TB_SUPPORT
+        `ifdef RVV_RETIRE_META
         rt2rvs_write_data[j].uop_pc     = rob2rt_write_data[j].uop_pc;
         `endif
         rt2rvs_write_data[j].rt_index   = w_addr[j];

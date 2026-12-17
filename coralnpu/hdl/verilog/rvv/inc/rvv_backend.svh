@@ -98,7 +98,7 @@ typedef struct packed {
 // been read from the scalar register file if necessary. It also contains
 // additional data to track configuration register state (ie: SEW, LMUL, etc).
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic [`PC_WIDTH-1:0] inst_pc;
 `endif
   RVVOpCode             opcode;
@@ -464,7 +464,7 @@ typedef enum logic [0:0] {
 
 // the uop struct stored in Uops Queue
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`FUNCT3_WIDTH-1:0]         uop_funct3;
@@ -521,7 +521,7 @@ typedef enum logic [1:0] {
 typedef BYTE_TYPE_e [`VLENB-1:0]      BYTE_TYPE_t;
 
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -551,7 +551,7 @@ typedef struct packed {
 
 // DIV reservation station struct
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -572,7 +572,7 @@ typedef struct packed {
 
 // DIV reservation station struct
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -592,7 +592,7 @@ typedef struct packed {
 
 // MUL and MAC reservation station struct
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -612,7 +612,7 @@ typedef struct packed {
 
 // PMT and RDT reservation station struct
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -643,7 +643,7 @@ typedef struct packed {
 
 // LSU reservation station struct
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
 
@@ -660,7 +660,7 @@ typedef struct packed {
 
  // FMA reservation station struct
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -692,7 +692,7 @@ typedef struct packed {
 //
 // send PU's result to ROB
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic     [`PC_WIDTH-1:0]           uop_pc;
 `endif
   logic     [`ROB_DEPTH_WIDTH-1:0]    rob_entry;
@@ -706,7 +706,7 @@ typedef struct packed {
 
 // lsu uop info to remap rob_entry for UOP_LSU2RVV_t
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic                               valid;
@@ -717,7 +717,7 @@ typedef struct packed {
 
 // LSU feedback to RVV
 typedef struct packed {   
-`ifdef TB_SUPPORT
+`ifdef RVV_TRACE_META
   // To trace wave
   logic   [`PC_WIDTH-1:0]             uop_pc;
   logic   [`UOP_INDEX_WIDTH-1:0]      uop_index;         
@@ -736,7 +736,7 @@ typedef struct packed {
 } UOP_LSU_t;  
 
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic                               w_valid;            // write valid
@@ -749,7 +749,7 @@ typedef struct packed {
 
 // send uop to ROB
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`REGFILE_INDEX_WIDTH-1:0]  w_index;            //wr addr
@@ -761,7 +761,7 @@ typedef struct packed {
 
 // send ROB info to DP
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic                               valid;              //entry valid
@@ -774,7 +774,7 @@ typedef struct packed {
 } ROB2DP_t;
 
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
   logic                               last_uop_valid;
 `endif
@@ -793,7 +793,7 @@ typedef struct packed {
 
 // the rob struct stored in ROB
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic                               valid;              // entry valid
@@ -808,7 +808,7 @@ typedef struct packed {
 //
 // write back to XRF/FRF
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`REGFILE_INDEX_WIDTH-1:0]  rt_index; 
@@ -817,7 +817,7 @@ typedef struct packed {
 
 // write back to VRF
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`REGFILE_INDEX_WIDTH-1:0]  rt_index; 

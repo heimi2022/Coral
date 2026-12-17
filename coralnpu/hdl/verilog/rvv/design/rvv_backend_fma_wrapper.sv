@@ -413,7 +413,7 @@ module rvv_backend_fma_wrapper(
   end
 
   // tag
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign tag_fma.uop_pc             = fma_uop.uop_pc;
   assign tag_fcmp.com_tag.uop_pc    = fma_uop.uop_pc;
   assign tag_fcvt.com_tag.uop_pc    = fma_uop.uop_pc;
@@ -916,7 +916,7 @@ module rvv_backend_fma_wrapper(
 
     case(1'b1)
       arb_rdy[3]: begin//choose look-up table results
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         fma_result.uop_pc     = tbl_tag_o.uop_pc;
       `endif
         fma_result.rob_entry  = tbl_tag_o.rob_entry;
@@ -928,7 +928,7 @@ module rvv_backend_fma_wrapper(
         end
       end
       arb_rdy[2]: begin//choose cvt results
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         fma_result.uop_pc     = cvt_tag_o.com_tag.uop_pc;
       `endif
         fma_result.rob_entry  = cvt_tag_o.com_tag.rob_entry;
@@ -963,7 +963,7 @@ module rvv_backend_fma_wrapper(
         end
       end
       arb_rdy[1]: begin //choose allcmp results
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         fma_result.uop_pc     = allcmp_tag_o.com_tag.uop_pc;
       `endif
         fma_result.rob_entry  = allcmp_tag_o.com_tag.rob_entry;
@@ -973,7 +973,7 @@ module rvv_backend_fma_wrapper(
         fma_result.fpexp      = allcmp_fexp;
       end
       arb_rdy[0]: begin // addmul results
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         fma_result.uop_pc     = addmul_tag_o.uop_pc;
       `endif
         fma_result.rob_entry  = addmul_tag_o.rob_entry;

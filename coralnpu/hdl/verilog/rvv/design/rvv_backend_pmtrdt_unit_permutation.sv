@@ -350,7 +350,7 @@ module rvv_backend_pmtrdt_unit_permutation
   endgenerate
 
   // pmt_ctrl
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign pmt_ctrl_t0.uop_pc = pmt_uop.uop_pc;
 `endif
   assign pmt_ctrl_t0.rob_entry = pmt_uop.rob_entry;
@@ -411,7 +411,7 @@ module rvv_backend_pmtrdt_unit_permutation
 
 // pmt_res
   always_comb begin
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     pmt_res.uop_pc = pmt_ctrl_t2.uop_pc;
   `endif
     pmt_res.rob_entry = pmt_ctrl_t2.rob_entry;

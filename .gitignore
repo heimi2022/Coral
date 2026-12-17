@@ -33,6 +33,9 @@ __pycache__/
 /coralnpu/hdl/verilog/sram/DTCM/*.lib
 /coralnpu/hdl/verilog/sram/transpose/*.lib
 /coralnpu/hdl/verilog/sram/MatrixReg/*.lib
+/coralnpu/hdl/verilog/sram/DTCM/*.db
+/coralnpu/hdl/verilog/sram/transpose/*.db
+/coralnpu/hdl/verilog/sram/MatrixReg/*.db
 
 # Generated simulation / waveform outputs
 **/csrc/

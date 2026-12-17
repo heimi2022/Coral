@@ -117,7 +117,7 @@ module rvv_backend_freduction(
                              sub_rdtcmp_in_vld && sub_rdtcmp_in_rdy && !trap_flush_rvv ||
                              mask_cur && (!sub_busy || sub_busy && sub_result_vld && sub_result_rdy) && !trap_flush_rvv;
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign tag_i             = (uop_valid && uop_ready)? {uop.last_uop_valid, uop.uop_pc, uop.rob_entry}: tag_reg;
 `else
   assign tag_i             = (uop_valid && uop_ready)? {uop.last_uop_valid, uop.rob_entry}: tag_reg;
@@ -134,7 +134,7 @@ module rvv_backend_freduction(
       sub_status        = '0;
 
       //total result
-    `ifdef TB_SUPPORT
+    `ifdef RVV_RETIRE_META
       result.uop_pc     = mask_tag_reg[`ROB_DEPTH_WIDTH+:`PC_WIDTH];
       result_last_uop   = mask_tag_reg[`PC_WIDTH+`ROB_DEPTH_WIDTH];
     `else
@@ -149,7 +149,7 @@ module rvv_backend_freduction(
       sub_status        = sub_rdtcmp_result_vld? sub_rdtcmp_status: sub_rdtadd_status;
 
       //total result
-    `ifdef TB_SUPPORT
+    `ifdef RVV_RETIRE_META
       result.uop_pc     = sub_rdtcmp_result_vld? rdtcmp_tag_o[`ROB_DEPTH_WIDTH+:`PC_WIDTH]:rdtadd_tag_o[`ROB_DEPTH_WIDTH+:`PC_WIDTH];;
       result_last_uop   = sub_rdtcmp_result_vld? rdtcmp_tag_o[`PC_WIDTH+`ROB_DEPTH_WIDTH]:rdtadd_tag_o[`PC_WIDTH+`ROB_DEPTH_WIDTH];;
     `else
@@ -281,7 +281,7 @@ module rvv_backend_freduction(
         for(int i=0;i<`VLENW;i++) begin
           vs2_type_reg[i] <= uop.vs2_type[i*4];
         end
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         tag_reg <= {uop.last_uop_valid, uop.uop_pc, uop.rob_entry};
       `else
         tag_reg <= {uop.last_uop_valid, uop.rob_entry};

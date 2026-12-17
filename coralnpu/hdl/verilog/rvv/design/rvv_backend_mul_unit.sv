@@ -98,7 +98,7 @@ logic [3:0]                    vsmul_sat_eew32_d1;
 logic [`VLEN-1:0]              mul_rslt_eew32_d1;
 logic [`VLENB-1:0]             update_vxsat_eew32_d1;
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 logic [`PC_WIDTH-1:0]          mul_uop_pc;
 logic [`PC_WIDTH-1:0]          mul_uop_pc_d1;
 `endif
@@ -122,7 +122,7 @@ assign mul_uop_rs1_data = rs2mul_uop_data.rs1_data;
 
 assign mul_uop_index = rs2mul_uop_data.uop_index[0];
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 assign mul_uop_pc = rs2mul_uop_data.uop_pc;
 `endif
 
@@ -419,7 +419,7 @@ edff #(.T(logic [3-1:0])) u_eew_delay (.q(mul_top_vs_eew_d1), .clk(clk), .rst_n(
 
 edff #(.T(logic [`ROB_DEPTH_WIDTH-1:0])) u_rob_entry_delay (.q(mul_uop_rob_entry_d1), .clk(clk), .rst_n(rst_n), .e(mul_stg0_data_en), .d(mul_uop_rob_entry));
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 edff #(.T(logic [`PC_WIDTH-1:0])) u_PC_delay (.q(mul_uop_pc_d1), .clk(clk), .rst_n(rst_n), .e(mul_stg0_data_en), .d(mul_uop_pc));
 `endif
 
@@ -544,7 +544,7 @@ assign mul2rob_uop_data.vsaturate = is_vsmul_d1 ? mul_top_vs_eew_d1==EEW32 ? upd
                                                                              update_vxsat_eew8_d1  :
                                                                              {`VLENB{1'b0}};
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 assign mul2rob_uop_data.uop_pc = mul_uop_pc_d1;
 `endif
 endmodule

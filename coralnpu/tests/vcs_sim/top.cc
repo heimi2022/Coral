@@ -100,7 +100,6 @@ sc_top::sc_top(sc_core::sc_module_name name)
   core.io_debug_rb_inst_##x##_bits_pc(debug.rb_inst_##x##_bits_pc); \
   core.io_debug_rb_inst_##x##_bits_inst(debug.rb_inst_##x##_bits_inst); \
   core.io_debug_rb_inst_##x##_bits_idx(debug.rb_inst_##x##_bits_idx); \
-  core.io_debug_rb_inst_##x##_bits_data(debug.rb_inst_##x##_bits_data); \
   core.io_debug_rb_inst_##x##_bits_trap(debug.rb_inst_##x##_bits_trap);
 
   BIND_RB_SIGNALS(0)

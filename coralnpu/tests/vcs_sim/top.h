@@ -89,7 +89,6 @@ struct DebugIO {
   sc_signal<sc_lv<32>> rb_inst_##x##_bits_pc; \
   sc_signal<sc_lv<32>> rb_inst_##x##_bits_inst; \
   sc_signal<sc_lv<KP_retirementBufferIdxWidth>> rb_inst_##x##_bits_idx; \
-  sc_signal<sc_lv<32>> rb_inst_##x##_bits_data; \
   sc_signal<sc_logic> rb_inst_##x##_bits_trap;
 
   DECL_RB_SIGNALS(0)

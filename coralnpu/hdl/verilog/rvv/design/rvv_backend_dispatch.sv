@@ -337,7 +337,7 @@ module rvv_backend_dispatch
             end
 
           // ALU RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2alu[i].uop_pc          = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2alu[i].rob_entry       = rob_address[i]; 
@@ -365,7 +365,7 @@ module rvv_backend_dispatch
             assign rs_dp2alu[i].uop_index       = uop_uop2dp[i].uop_index[$clog2(`EMUL_MAX)-1:0];
 
           // PMTRDT RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2pmtrdt[i].uop_pc          = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2pmtrdt[i].rob_entry       = rob_address[i]; 
@@ -394,7 +394,7 @@ module rvv_backend_dispatch
           `endif
             
           // MUL/MAC RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2mul[i].uop_pc          = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2mul[i].rob_entry       = rob_address[i]; 
@@ -412,7 +412,7 @@ module rvv_backend_dispatch
             assign rs_dp2mul[i].uop_index       = uop_uop2dp[i].uop_index[0];
 
           // DIV RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2div[i].uop_pc          = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2div[i].rob_entry       = rob_address[i]; 
@@ -432,7 +432,7 @@ module rvv_backend_dispatch
 
           `ifdef ZVE32F_ON
           // FMA RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2fma[i].uop_pc          = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2fma[i].rob_entry       = rob_address[i]; 
@@ -460,7 +460,7 @@ module rvv_backend_dispatch
           `endif
 
           // LSU RS
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign rs_dp2lsu[i].uop_pc              = uop_uop2dp[i].uop_pc; 
           `endif
             assign rs_dp2lsu[i].vidx_valid          = uop_uop2dp[i].vs2_valid;
@@ -473,7 +473,7 @@ module rvv_backend_dispatch
             assign rs_dp2lsu[i].v0_data             = uop_operand_byte_type[i].v0_strobe;
 
           // LSU MAP INFO
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign mapinfo_dp2lsu[i].uop_pc              = uop_uop2dp[i].uop_pc; 
           `endif
             assign mapinfo_dp2lsu[i].valid               = mapinfo_valid_dp2lsu[i];
@@ -482,7 +482,7 @@ module rvv_backend_dispatch
             assign mapinfo_dp2lsu[i].vregfile_write_addr = uop_uop2dp[i].dst_index;
 
           // ROB
-          `ifdef TB_SUPPORT
+          `ifdef RVV_RETIRE_META
             assign uop_dp2rob[i].uop_pc         = uop_uop2dp[i].uop_pc; 
           `endif
             assign uop_dp2rob[i].w_index        = uop_uop2dp[i].dst_index;

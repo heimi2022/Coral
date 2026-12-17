@@ -491,7 +491,7 @@ module rvv_backend_pmtrdt_unit_reduction
 
   // ALU for 1stage
   assign alu_t0_valid = rdt_uop_valid & (rdt_uop_ready | !wsum_h);
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign alu_ctrl_t0.uop_pc     = rdt_uop.uop_pc;
 `endif
   assign alu_ctrl_t0.rob_entry  = rdt_uop.rob_entry;
@@ -928,7 +928,7 @@ endgenerate
 
   //rdt_res
   always_comb begin
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     rdt_res.uop_pc = alu_ctrl.uop_pc;
   `endif
     rdt_res.rob_entry = alu_ctrl.rob_entry;

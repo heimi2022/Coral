@@ -136,7 +136,7 @@ logic [2*`VLEN-1:0]                   vmac_rslt_eew32_widen_d1;
 
 logic [`VLENB-1:0]                    update_vxsat;
 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 logic [`PC_WIDTH-1:0]                 mac_uop_pc;
 logic [`PC_WIDTH-1:0]                 mac_uop_pc_d1;
 `endif
@@ -156,7 +156,7 @@ assign mac_uop_vs2_data  = rs2mac_uop_data.vs2_data;
 assign mac_uop_vs3_data  = rs2mac_uop_data.vs3_data;
 assign mac_uop_rs1_data  = rs2mac_uop_data.vs1_data[`XLEN-1:0];
 assign mac_uop_index     = rs2mac_uop_data.uop_index;
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 assign mac_uop_pc        = rs2mac_uop_data.uop_pc;
 `endif
 
@@ -736,7 +736,7 @@ edff #(.T(EEW_e))               u_eew_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(mac_top_vs_eew), .q(mac_top_vs_eew_d1));
 edff #(.T(logic [`ROB_DEPTH_WIDTH-1:0]))  u_rob_entry_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(mac_uop_rob_entry), .q(mac_uop_rob_entry_d1));
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
 edff #(.T(logic [`PC_WIDTH-1:0]))         u_PC_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(mac_uop_pc), .q(mac_uop_pc_d1));
 `endif
@@ -961,7 +961,7 @@ always_comb begin
 end
 
 //Output pack
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign mac2rob_uop_data.uop_pc    = mac_uop_pc_d1;
 `endif
   assign mac2rob_uop_valid          = rs2mac_uop_valid_d1;

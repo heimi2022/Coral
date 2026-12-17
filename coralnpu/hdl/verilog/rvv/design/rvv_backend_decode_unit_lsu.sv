@@ -3162,7 +3162,7 @@ module rvv_backend_decode_unit_lsu
 `endif
 
   `ifdef ASSERT_ON
-    `ifdef TB_SUPPORT
+    `ifdef RVV_RETIRE_META
       `rvv_forbid((inst_valid==1'b1)&(inst_encoding_correct==1'b0))
       else $warning("pc(0x%h) instruction will be discarded directly.\n",$sampled(inst.inst_pc));
     `else

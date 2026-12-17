@@ -7,7 +7,7 @@ import org.scalatest.freespec.AnyFreeSpec
 
 class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
   class Tester extends Module {
-    // 缩小存储容量以控制仿真开销；启用完整向量退休记录，覆盖精简配置没有的逻辑。
+    // 缩小存储容量以控制仿真开销，并覆盖 PROB 段复用。
     val p = new Parameters {
       override val probSegmentCount = 2
     }
@@ -19,7 +19,7 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
       val pcs = Input(Vec(p.instructionLanes, UInt(32.W)))
       val store = Input(Bool())
       val vector = Input(Bool())
-      val vectorWrites = Input(Vec(p.instructionLanes, Valid(new VectorWriteDataIO(p))))
+      val vectorWrites = Input(Vec(p.instructionLanes, Valid(new VectorWriteCompletion)))
       val pcQuery = Input(Valid(UInt((p.robAgeIndexWidth + 1).W)))
       val pcResponse = Output(Valid(UInt(32.W)))
       val done = Input(Vec(2, Valid(new RobAge(p))))
@@ -29,7 +29,7 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
       val empty = Output(Bool())
     })
 
-    val rob = Module(new RetirementBuffer(p, mini = false))
+    val rob = Module(new RetirementBuffer(p))
     rob.io.tmaInstr := VecInit.fill(p.instructionLanes)(false.B)
     rob.io.tmaComplete := 0.U.asTypeOf(rob.io.tmaComplete)
     rob.io.pcQuery.valid := io.pcQuery.valid
@@ -63,7 +63,7 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
     io.empty := rob.io.empty
   }
 
-  "retain vector writes across cycles and clear them when a wrapped slot is reused" in {
+  "retire a vector instruction only after its last uop and any older store complete" in {
     simulate(new Tester) { dut =>
       dut.io.enqueueCount.poke(0.U)
       dut.io.store.poke(false.B)
@@ -81,7 +81,6 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
       for (port <- dut.io.vectorWrites) {
         port.valid.poke(false.B)
         port.bits.addr.poke(0.U)
-        port.bits.data.poke(0.U)
         port.bits.uop_pc.poke(0.U)
         port.bits.last_uop_valid.poke(false.B)
       }
@@ -114,24 +113,15 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
         val storeAge = dut.io.allocAge(0).index.peek().litValue
         dut.io.allocAge(0).index.expect((round * dut.p.probSegmentSize +
           dut.p.probSegmentSize - 2).U)
-        // 两条指令占满当前 PROB 段；向量完成后仍须等待更老的 Store。
+        // 两条指令占满当前 PROB 段，分别覆盖 Store 和向量先完成的情况。
         enqueue(0x100, store = true)
         enqueue(0x104, vector = true)
-        val firstData = BigInt("112233445566778899aabbccddeeff00", 16) + round
-        val secondData = BigInt("ffeeddccbbaa99887766554433221100", 16)
         val port = dut.io.vectorWrites(0)
         port.valid.poke(true.B)
         port.bits.addr.poke(8.U)
-        port.bits.data.poke(firstData.U)
         port.bits.uop_pc.poke(0x104.U)
         port.bits.last_uop_valid.poke((round == 1).B)
         dut.clock.step()
-        if (round == 0) {
-          port.bits.addr.poke(9.U)
-          port.bits.data.poke(secondData.U)
-          port.bits.last_uop_valid.poke(true.B)
-          dut.clock.step()
-        }
         port.valid.poke(false.B)
         for (entry <- dut.io.retired.inst) entry.valid.expect(false.B)
         dut.clock.step()
@@ -141,23 +131,28 @@ class RetirementBufferVectorSpec extends AnyFreeSpec with ChiselSim {
         dut.clock.step()
         dut.io.storeComplete.valid.poke(false.B)
 
-        for (i <- 0 until dut.p.retirementBufferSize) {
-          dut.io.retired.inst(i).valid.expect((i < 2).B)
+        val retireCount = if (round == 0) 1 else 2
+        for (i <- dut.io.retired.inst.indices) {
+          dut.io.retired.inst(i).valid.expect((i < retireCount).B)
         }
         dut.io.retired.inst(0).bits.pc.expect(0x100.U)
-        dut.io.retired.inst(1).bits.pc.expect(0x104.U)
-        dut.io.retired.inst(1).bits.trap.expect(false.B)
-        val writes = dut.io.retired.inst(1).bits.vecWrites.get
-        writes(0).valid.expect(true.B)
-        writes(0).bits.idx.expect(8.U)
-        writes(0).bits.data.expect(firstData.U)
-        writes(1).valid.expect((round == 0).B)
-        if (round == 0) {
-          writes(1).bits.idx.expect(9.U)
-          writes(1).bits.data.expect(secondData.U)
+        if (round == 1) {
+          dut.io.retired.inst(1).bits.pc.expect(0x104.U)
+          dut.io.retired.inst(1).bits.trap.expect(false.B)
         }
-        for (i <- 2 until 8) writes(i).valid.expect(false.B)
         dut.clock.step()
+
+        if (round == 0) {
+          dut.io.empty.expect(false.B)
+          port.valid.poke(true.B)
+          port.bits.addr.poke(9.U)
+          port.bits.last_uop_valid.poke(true.B)
+          dut.io.retired.inst(0).valid.expect(true.B)
+          dut.io.retired.inst(0).bits.pc.expect(0x104.U)
+          dut.io.retired.inst(0).bits.trap.expect(false.B)
+          dut.clock.step()
+          port.valid.poke(false.B)
+        }
         dut.io.empty.expect(true.B)
       }
     }

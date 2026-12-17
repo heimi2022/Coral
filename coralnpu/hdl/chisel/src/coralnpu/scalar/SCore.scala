@@ -82,8 +82,7 @@ class SCore(p: Parameters) extends Module {
         io.matrixcore.map(_.status.busy).getOrElse(false.B)
 
     val fault_manager = Module(new FaultManager(p))
-    // 生成的 Core 始终使用完整的 PROB/LROB 退休缓冲，不再由 RVVI 开关控制。
-    val retirement_buffer = Module(new RetirementBuffer(p, mini = false))
+    val retirement_buffer = Module(new RetirementBuffer(p))
     val rob_io = retirement_buffer.io
     // TMA 假定 DDR 无错误，完成通知只用于释放 ROB 和访存跟踪项。
     io.tma.completion.ready := true.B
@@ -112,7 +111,8 @@ class SCore(p: Parameters) extends Module {
     rob_io.branch := dispatch.io.branch
     rob_io.writeAddrScalar := dispatch.io.rdMark
     (0 until p.instructionLanes + 2).foreach(i => {
-        rob_io.writeDataScalar(i) := regfile.io.writeData(i)
+        rob_io.writeDataScalar(i).valid := regfile.io.writeData(i).valid
+        rob_io.writeDataScalar(i).bits := regfile.io.writeData(i).bits.addr
     })
     dispatch.io.retirement_buffer_nSpace := rob_io.nSpace
     dispatch.io.retirement_buffer_empty := rob_io.empty
@@ -122,7 +122,6 @@ class SCore(p: Parameters) extends Module {
         (0 until p.instructionLanes).foreach(i => {
             rob_io.writeDataVector.get(i).valid := io.rvvcore.get.rd_rob2rt_o(i).valid
             rob_io.writeDataVector.get(i).bits.addr := io.rvvcore.get.rd_rob2rt_o(i).w_index
-            rob_io.writeDataVector.get(i).bits.data := io.rvvcore.get.rd_rob2rt_o(i).w_data
             rob_io.writeDataVector.get(i).bits.uop_pc := io.rvvcore.get.rd_rob2rt_o(i).uop_pc
             rob_io.writeDataVector.get(i).bits.last_uop_valid := io.rvvcore.get.rd_rob2rt_o(i).last_uop_valid
         })
@@ -523,8 +522,7 @@ class SCore(p: Parameters) extends Module {
         rob_io.writeAddrFloat.get := dispatch.io.rdMark_flt.get
         (0 until 2).foreach(i => {
         rob_io.writeDataFloat.get(i).valid := fRegfile.get.io.write_ports(i).valid
-        rob_io.writeDataFloat.get(i).bits.addr := fRegfile.get.io.write_ports(i).addr
-        rob_io.writeDataFloat.get(i).bits.data := fRegfile.get.io.write_ports(i).data.asWord
+        rob_io.writeDataFloat.get(i).bits := fRegfile.get.io.write_ports(i).addr
         })
     }
 

@@ -9,16 +9,21 @@ case ${2:-64} in
     64) suite=matrix_tma_dramsim3_gemm_itcm64 ;;
     *) printf 'ITCM size must be 8 or 64 KiB\n' >&2; exit 2 ;;
 esac
+test_timeout=3600
 case ${3:-128} in
     128) testcase=c_api_tma_dramsim3_gemm ;;
-    256)
+    256|512|1024|1152|1408|1664|1920|2048|2304|2816|3328|3840|4096|4352|4864|5376|5888|6400|6912|7424|7936|8192)
         if [[ ${2:-64} != 64 ]]; then
-            printf 'The K=256 test uses the 64 KiB ITCM configuration\n' >&2
+            printf 'The K=%s test uses the 64 KiB ITCM configuration\n' "$3" >&2
             exit 2
         fi
-        testcase=c_api_tma_dramsim3_gemm_k256
+        testcase=c_api_tma_dramsim3_gemm_k$3
+        if (( $3 > 2048 )); then
+            test_timeout=$((3600 * $3 / 2048))
+        fi
         ;;
-    *) printf 'GEMM K must be 128 or 256\n' >&2; exit 2 ;;
+    *) printf '%s\n' 'GEMM K must be 128, 256, 512, 1024, 1152, 1408, 1664, 1920, 2048, 2304, 2816, 3328, 3840, 4096,' \
+        '4352, 4864, 5376, 5888, 6400, 6912, 7424, 7936, or 8192' >&2; exit 2 ;;
 esac
 mkdir -p "$artifact_dir"
 artifact_dir=$(cd -- "$artifact_dir" && pwd)
@@ -51,5 +56,5 @@ bazel test "//tests/cocotb:${suite}_${testcase}" \
     --test_env="CORAL_DRAMSIM3_LIBRARY=$CORAL_DRAMSIM3_LIBRARY" \
     --test_env="CORAL_DRAMSIM3_CONFIG=$CORAL_DRAMSIM3_CONFIG" \
     --test_env="CORAL_DRAMSIM3_OUTPUT_DIR=$CORAL_DRAMSIM3_OUTPUT_DIR" \
-    --nocache_test_results --test_output=streamed --test_timeout=3600 \
+    --nocache_test_results --test_output=streamed --test_timeout="$test_timeout" \
     2>&1 | tee "$artifact_dir/bazel_test.log"

@@ -1,5 +1,6 @@
 """DDR GEMM through TMA and a shared 32 GB/s DRAMsim3 channel."""
 
+from array import array
 from collections import Counter, deque
 import gzip
 import json
@@ -27,7 +28,7 @@ BS_DDR = 0x20024000
 C_DDR = 0x20100000
 
 
-async def profile_execution(dut, samples):
+async def profile_execution(dut, observe, compact=False):
     """Observe control signals without changing the measured instruction stream."""
     scoreboard_signals = " ".join(
         f"valid_{i} issued_{i} ages_{i}_position ages_{i}_index "
@@ -83,30 +84,47 @@ async def profile_execution(dut, samples):
                 "state_q ddr_to_dtcm_q dtcm_line_q ddr_base_line_q "
                 "done_valid_o done_ready_i"),
     }
+    if compact:
+        scopes["sb"] = (scopes["sb"][0], "io_isFull")
+        for prefix in ("mi_lsu", "mi_queue", "mi_queue_state", "lsu"):
+            del scopes[prefix]
     handles = {prefix + "." + name: getattr(scope, name)
                for prefix, (scope, names) in scopes.items() for name in names.split()}
-    for name in ("read_addr_valid read_addr_ready read_addr_bits_len "
-                 "read_data_valid read_data_ready read_data_bits_last").split():
-        handles["axi." + name] = getattr(dut, "io_tma_axi_" + name)
+    if not compact:
+        for name in ("read_addr_valid read_addr_ready read_addr_bits_len "
+                     "read_data_valid read_data_ready read_data_bits_last").split():
+            handles["axi." + name] = getattr(dut, "io_tma_axi_" + name)
     while True:
         await FallingEdge(dut.io_aclk)
         await ReadOnly()
-        samples.append((float(get_sim_time(unit="ns")),
-                        {name: int(handle.value) for name, handle in handles.items()}))
+        observe(float(get_sim_time(unit="ns")),
+                {name: int(handle.value) for name, handle in handles.items()})
 
 
-def summarize_execution(samples, start_ns, cycles, k):
+def profile_summary(start_ns, k):
     counts, idle_counts = Counter(), Counter()
     idle_heads = Counter()
-    feeds, events, tma_intervals = [], [], []
+    events, tma_intervals, gaps = [], [], []
+    first_feed, last_feed, feed_count = None, None, 0
+    gap_queue_sum, gap = 0, None
     previous_tma_state, active_tma = 0, None
-    for ns, s in samples:
+    sample = yield
+    while sample is not None:
+        ns, s = sample
+        sample = yield
         cycle = round((ns + 1 - start_ns) / 2)
-        if not 0 <= cycle < cycles:
+        if cycle < 0:
             continue
         feed = s["pe.rs1_read_valid_o"]
         if feed:
-            feeds.append(cycle)
+            if first_feed is None:
+                first_feed = cycle
+            last_feed = cycle
+            feed_count += 1
+            if gap is not None:
+                gap["matrix_queue_count_avg"] = gap_queue_sum / gap["cycles"]
+                gaps.append(gap)
+                gap_queue_sum, gap = 0, None
         elif s["dispatch.io_inst_0_valid"] and not s["dispatch.io_inst_0_ready"]:
             inst = s["dispatch.io_inst_0_bits_inst"]
             if inst & 0x7f == 0x2b:
@@ -133,6 +151,18 @@ def summarize_execution(samples, start_ns, cycles, k):
         for name, value in conditions.items():
             counts[name] += bool(value)
             idle_counts[name] += bool(value and not feed)
+        if not feed and last_feed is not None:
+            queue_count = s["matrix_queue_state.count"]
+            if gap is None:
+                gap = dict(start=cycle, cycles=0, matrix_queue_full_cycles=0,
+                           matrix_queue_count_min=queue_count, matrix_queue_count_max=queue_count,
+                           blocked_compute_candidate_cycles=0)
+            gap["cycles"] += 1
+            gap["matrix_queue_full_cycles"] += conditions["matrix_issue_queue_full"]
+            gap["matrix_queue_count_min"] = min(gap["matrix_queue_count_min"], queue_count)
+            gap["matrix_queue_count_max"] = max(gap["matrix_queue_count_max"], queue_count)
+            gap["blocked_compute_candidate_cycles"] += conditions["matrix_compute_issue_blocked"]
+            gap_queue_sum += queue_count
         for prefix in ("ld", "st"):
             for signal, event in (("cmd_pop", "start"), ("command_complete", "end")):
                 if s[prefix + "." + signal]:
@@ -153,33 +183,11 @@ def summarize_execution(samples, start_ns, cycles, k):
                 tma_intervals.append(active_tma)
                 active_tma = None
         previous_tma_state = state
-    assert len(feeds) == M * N * k // 1024, len(feeds)
-    gaps = []
-    for previous_feed, next_feed in zip(feeds, feeds[1:]):
-        gap_cycles = next_feed - previous_feed - 1
-        if gap_cycles == 0:
-            continue
-        start = previous_feed + 1
-        gap_samples = [s for ns, s in samples
-                       if start <= round((ns + 1 - start_ns) / 2) < next_feed]
-        queue_counts = [s["matrix_queue_state.count"] for s in gap_samples]
-        gaps.append(dict(
-            start=start,
-            cycles=gap_cycles,
-            matrix_queue_full_cycles=sum(not s["matrix_queue.io_enqReady"]
-                                         for s in gap_samples),
-            matrix_queue_count_min=min(queue_counts) if queue_counts else None,
-            matrix_queue_count_max=max(queue_counts) if queue_counts else None,
-            matrix_queue_count_avg=(sum(queue_counts) / len(queue_counts)
-                                    if queue_counts else None),
-            blocked_compute_candidate_cycles=sum(any(
-                s[f"matrix_queue.io_candidates_{i}_valid"] and
-                not s[f"matrix_queue.io_issueAllowed_{i}"] for i in range(8))
-                for s in gap_samples),
-        ))
-    return dict(partition=dict(startup_cycles=feeds[0], feed_cycles=len(feeds),
+    cycles = yield
+    assert feed_count == M * N * k // 1024, feed_count
+    yield dict(partition=dict(startup_cycles=first_feed, feed_cycles=feed_count,
                                internal_gap_cycles=sum(g["cycles"] for g in gaps),
-                               tail_cycles=cycles - feeds[-1] - 1),
+                               tail_cycles=cycles - last_feed - 1),
                 counts=dict(counts), feed_idle_counts=dict(idle_counts),
                 tma_intervals=tma_intervals, gaps=gaps, events=events,
                 idle_dispatch_heads=[dict(kind=kind, pc=hex(pc), rob_full=full, cycles=count)
@@ -193,12 +201,14 @@ def make_inputs(k):
     for row in range(M):
         for index in range(k):
             group, lane = divmod(index, 32)
-            value = 0 if lane >= 4 else (3 + row % 29 + lane + group)
+            magnitude_group = group % 17 if k > 2048 else group
+            value = 0 if lane >= 4 else (3 + row % 29 + lane + magnitude_group)
             a[row, index] = -value if value and (row + group + lane) & 1 else value
     for row in range(N):
         for index in range(k):
             group, lane = divmod(index, 32)
-            value = 0 if lane >= 4 else (2 + row % 23 + 2 * lane + group)
+            magnitude_group = group % 17 if k > 2048 else group
+            value = 0 if lane >= 4 else (2 + row % 23 + 2 * lane + magnitude_group)
             b[row, index] = -value if value and (row + 2 * group + lane) & 1 else value
     a_scale = np.array([[126 + (row + group) % 3 for row in range(M)]
                         for group in range(k // 32)], dtype=np.uint8)
@@ -414,16 +424,198 @@ async def c_api_tma_dramsim3_gemm_k256(dut):
     await run_gemm(dut, 256, "matrix_tma_dramsim3_gemm_k256_program.elf")
 
 
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k512(dut):
+    await run_gemm(dut, 512, "matrix_tma_dramsim3_gemm_k512_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k1024(dut):
+    await run_gemm(dut, 1024, "matrix_tma_dramsim3_gemm_k1024_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k1152(dut):
+    await run_gemm(dut, 1152, "matrix_tma_dramsim3_gemm_k1152_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k1408(dut):
+    await run_gemm(dut, 1408, "matrix_tma_dramsim3_gemm_k1408_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k1664(dut):
+    await run_gemm(dut, 1664, "matrix_tma_dramsim3_gemm_k1664_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k1920(dut):
+    await run_gemm(dut, 1920, "matrix_tma_dramsim3_gemm_k1920_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k2048(dut):
+    await run_gemm(dut, 2048, "matrix_tma_dramsim3_gemm_k2048_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k2304(dut):
+    await run_gemm(dut, 2304, "matrix_tma_dramsim3_gemm_k2304_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k2816(dut):
+    await run_gemm(dut, 2816, "matrix_tma_dramsim3_gemm_k2816_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k3328(dut):
+    await run_gemm(dut, 3328, "matrix_tma_dramsim3_gemm_k3328_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k3840(dut):
+    await run_gemm(dut, 3840, "matrix_tma_dramsim3_gemm_k3840_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k4096(dut):
+    await run_gemm(dut, 4096, "matrix_tma_dramsim3_gemm_k4096_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k4352(dut):
+    await run_gemm(dut, 4352, "matrix_tma_dramsim3_gemm_k4352_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k4864(dut):
+    await run_gemm(dut, 4864, "matrix_tma_dramsim3_gemm_k4864_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k5376(dut):
+    await run_gemm(dut, 5376, "matrix_tma_dramsim3_gemm_k5376_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k5888(dut):
+    await run_gemm(dut, 5888, "matrix_tma_dramsim3_gemm_k5888_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k6400(dut):
+    await run_gemm(dut, 6400, "matrix_tma_dramsim3_gemm_k6400_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k6912(dut):
+    await run_gemm(dut, 6912, "matrix_tma_dramsim3_gemm_k6912_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k7424(dut):
+    await run_gemm(dut, 7424, "matrix_tma_dramsim3_gemm_k7424_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k7936(dut):
+    await run_gemm(dut, 7936, "matrix_tma_dramsim3_gemm_k7936_program.elf")
+
+
+@cocotb.test()
+async def c_api_tma_dramsim3_gemm_k8192(dut):
+    await run_gemm(dut, 8192, "matrix_tma_dramsim3_gemm_k8192_program.elf")
+
+
+def expected_streamed_loads(inputs, k):
+    addresses = []
+    a, b, a_scale, b_scale = inputs
+    bank = 0x10000
+    for quadrant in (0, 1, 3, 2):
+        m_half, n_half = divmod(quadrant, 2)
+        col = n_half * HALF
+        for row in range(m_half * HALF, (m_half + 1) * HALF, 64):
+            for slice_index in range((k + HALF - 1) // HALF):
+                k_offset = slice_index * HALF
+                scale_row = k_offset // 32
+                addresses.extend((
+                    (bank, a[0] + row * a[1] + k_offset),
+                    (bank + 0x20000, a_scale[0] + scale_row * a_scale[1] + row),
+                    (bank + 0x10000, b[0] + col * b[1] + k_offset),
+                    (bank + 0x21000, b_scale[0] + scale_row * b_scale[1] + col),
+                ))
+                bank = 0x50000 if bank == 0x10000 else 0x10000
+    return addresses
+
+
+def expected_split_k_loads(inputs, k):
+    addresses = []
+    block_bytes = 256 * 1024
+    # Each pair is (operand index, M/N half). A is kept across N changes
+    # and B is kept when traversing from the top right to the bottom right.
+    for operands in (((0, 0), (1, 0)), ((1, 1),), ((0, 1),), ((1, 0),)):
+        for k_block in range(k // HALF):
+            if k == 1024:
+                bank, slot = k_block % 2, k_block // 2
+                dtcm = 0x10000 + bank * block_bytes + slot * 128 * 1024
+                scale_dtcm = (0x10000 + (2 + bank) * block_bytes +
+                              block_bytes - 8192 + slot * 4096)
+                scale_gap = 2048
+            else:
+                dtcm = 0x10000 + k_block * block_bytes
+                scale_dtcm = dtcm + 0x20000
+                scale_gap = 4096
+            for operand, half in operands:
+                base, stride, _ = inputs[operand]
+                scale, scale_stride, _ = inputs[operand + 2]
+                addresses.extend((
+                    (dtcm + operand * 0x10000, base + half * HALF * stride + k_block * HALF),
+                    (scale_dtcm + operand * scale_gap,
+                     scale + half * HALF + k_block * (HALF // 32) * scale_stride),
+                ))
+    return addresses
+
+
 async def run_gemm(dut, k, elf_name):
+    writeback_rows = 64
+    writeback_commands = 4 * (HALF // writeback_rows)
+    split_k = k >= 512
+    streamed = k > 1024
+    long_stream = streamed and k != 2048
+    load_commands = (4 * writeback_commands * ((k + HALF - 1) // HALF) if streamed else
+                     10 * (k // HALF) if split_k else 8)
+    tma_commands = load_commands + writeback_commands
     a, b, a_scale, b_scale = make_inputs(k)
     expected = expected_gemm(a, b, a_scale, b_scale)
     backing = {}
     inputs = ((A_DDR, k, a), (B_DDR, k, b), (AS_DDR, M, a_scale), (BS_DDR, N, b_scale))
     c_stride = N * 4
+    c_ddr = C_DDR
     if k == 256:
         inputs = ((A_DDR, 320, a), (0x20040000, 384, b),
                   (0x20080000, 576, a_scale), (0x20084000, 640, b_scale))
         c_stride += 64
+    elif k == 512:
+        inputs = ((A_DDR, 576, a), (0x20060000, 640, b),
+                  (0x200c0000, 576, a_scale), (0x200c4000, 640, b_scale))
+        c_stride += 64
+    elif k == 1024:
+        inputs = ((A_DDR, 1088, a), (0x20090000, 1152, b),
+                  (0x20120000, 576, a_scale), (0x20128000, 640, b_scale))
+        c_stride += 64
+        c_ddr = 0x20200000
+    elif long_stream:
+        inputs = ((A_DDR, k + 64, a), (0x20500000, k + 128, b),
+                  (0x20a00000, 576, a_scale), (0x20a40000, 640, b_scale))
+        c_stride += 64
+        c_ddr = 0x20b00000
+    elif streamed:
+        inputs = ((A_DDR, 2112, a), (0x20110000, 2176, b),
+                  (0x20230000, 576, a_scale), (0x20240000, 640, b_scale))
+        c_stride += 64
+        c_ddr = 0x20300000
     for base, stride, data in inputs:
         for row, values in enumerate(data):
             raw = values.tobytes()
@@ -432,7 +624,7 @@ async def run_gemm(dut, k, elf_name):
     padding = b"\x5a" * 64
     if c_stride != N * 4:
         for row in range(M):
-            backing[C_DDR + row * c_stride + N * 4] = padding
+            backing[c_ddr + row * c_stride + N * 4] = padding
 
     core = CoreMiniAxiInterface(dut, clock_ns=2.0)
     await core.init()
@@ -444,19 +636,30 @@ async def run_gemm(dut, k, elf_name):
     with open(elf_path, "rb") as elf:
         entry = await core.load_elf(elf)
 
+    start_ns = float(get_sim_time(unit="ns"))
     profile_samples = []
-    profile_task = cocotb.start_soon(profile_execution(dut, profile_samples))
+    summary_receiver = profile_summary(start_ns, k)
+    next(summary_receiver)
+
+    def observe(ns, signals):
+        summary_receiver.send((ns, signals))
+        if not long_stream:
+            profile_samples.append((ns, signals))
+
+    profile_task = cocotb.start_soon(profile_execution(dut, observe, compact=streamed))
     retirement_trace = RetirementTrace(dut)
     retirement_counts = Counter()
-    rob_occupancy_samples = []
+    rob_occupancy = array("H")
+    rob_first_cycle = None
 
     async def monitor_retirements():
+        nonlocal rob_first_cycle
         while True:
             await RisingEdge(dut.io_aclk)
             for _, record in retirement_trace.sample():
                 assert not record.trap, f"Retired trap at {record.pc:#x}"
                 retirement_counts["compressed_instructions"] += bool(record.compressed)
-                if record.inst == 0x0000100f and retirement_counts["tma"] == 24:
+                if record.inst == 0x0000100f and retirement_counts["tma"] == tma_commands:
                     assert dram.drained(), "GEMM fence retired before DDR drained"
                     assert dram.completed_beats["write"] == M * N * 4 // 64
                     retirement_counts["gemm_fence"] += 1
@@ -466,12 +669,13 @@ async def run_gemm(dut, k, elf_name):
                     retirement_counts["matmul"] += 1
             now_ns = float(get_sim_time(unit="ns"))
             cycle = round((now_ns + 1 - start_ns) / 2)
-            rob_occupancy_samples.append((cycle, len(retirement_trace.dispatched)))
+            if rob_first_cycle is None:
+                rob_first_cycle = cycle
+            rob_occupancy.append(len(retirement_trace.dispatched))
 
     retirement_task = cocotb.start_soon(monitor_retirements())
-    start_ns = float(get_sim_time(unit="ns"))
     await core.execute_from(entry)
-    await core.wait_for_halted(timeout_cycles=2_000_000)
+    await core.wait_for_halted(timeout_cycles=max(2_000_000, 512 * k))
     halted_ns = float(get_sim_time(unit="ns"))
     assert dram.drained(), "DRAMsim3 still had transactions at GEMM program halt"
     profile_task.cancel()
@@ -480,10 +684,10 @@ async def run_gemm(dut, k, elf_name):
 
     assert not int(dut.io_fault.value), "CPU fault during TMA/DRAMsim3 GEMM"
     assert retirement_counts["gemm_fence"] == 1, retirement_counts
-    raw_output = b"".join(dram.backing[C_DDR + row * c_stride + offset]
+    raw_output = b"".join(dram.backing[c_ddr + row * c_stride + offset]
                          for row in range(M) for offset in range(0, N * 4, 64))
     if c_stride != N * 4:
-        assert all(dram.backing[C_DDR + row * c_stride + N * 4] == padding
+        assert all(dram.backing[c_ddr + row * c_stride + N * 4] == padding
                    for row in range(M)), "GEMM overwrote C row padding"
     actual = np.frombuffer(raw_output, dtype="<f4").reshape(M, N)
     if not np.array_equal(actual, expected):
@@ -495,31 +699,49 @@ async def run_gemm(dut, k, elf_name):
 
     summary = dram.dram.summary()
     assert summary["ddr_peak_gb_per_s_shared"] == 32.0, summary
+    # Split K reloads one B half when moving from bottom right to bottom left.
+    input_rows = (writeback_commands * (writeback_rows + HALF) if streamed else
+                  M + N + (HALF if split_k else 0))
     assert summary["completed"] == {
-        "read": (M + N) * (k + k // 32) // 64, "write": M * N * 4 // 64,
+        "read": input_rows * (k + k // 32) // 64,
+        "write": M * N * 4 // 64,
     }, summary
 
     cycles = round((halted_ns - start_ns) / 2.0)
-    profile = summarize_execution(profile_samples, start_ns, cycles, k)
-    rob_occupancy_by_cycle = dict(rob_occupancy_samples)
+    summary_receiver.send(None)
+    profile = summary_receiver.send(cycles)
     for gap in profile["gaps"]:
-        occupied = [rob_occupancy_by_cycle[cycle]
-                    for cycle in range(gap["start"], gap["start"] + gap["cycles"])
-                    if cycle in rob_occupancy_by_cycle]
+        start = max(0, gap["start"] - rob_first_cycle)
+        end = max(0, gap["start"] + gap["cycles"] - rob_first_cycle)
+        occupied = rob_occupancy[start:end]
         if occupied:
             gap["rob_occupancy_min"] = min(occupied)
             gap["rob_occupancy_max"] = max(occupied)
             gap["rob_occupancy_avg"] = sum(occupied) / len(occupied)
     stores = [item for item in profile["tma_intervals"] if item["direction"] == "store"]
+    if split_k:
+        loads = [(item["dtcm_address"], item["ddr_address"])
+                 for item in profile["tma_intervals"] if item["direction"] == "load"]
+        if streamed:
+            assert loads == expected_streamed_loads(inputs, k), loads
+            assert sum(event["event"] == "st_start" for event in profile["events"]) == 4 * writeback_commands
+        else:
+            assert Counter(loads) == Counter(expected_split_k_loads(inputs, k)), loads
     expected_store_addresses = []
-    for quadrant in range(4):
+    quadrants = (0, 1, 3, 2) if split_k else range(4)
+    for group_quadrant, quadrant in enumerate(quadrants):
         m_half, n_half = divmod(quadrant, 2)
-        for row in range(0, HALF, 64):
-            dtcm = 0x10000 + (2 + n_half) * 256 * 1024 + row * HALF * 4
-            ddr = C_DDR + (m_half * HALF + row) * c_stride + n_half * HALF * 4
+        for slab, row in enumerate(range(0, HALF, writeback_rows)):
+            group = group_quadrant * (HALF // writeback_rows) + slab
+            bank, slot = (n_half, slab) if k == 256 else (group % 2, (group // 2) % 4)
+            if k >= 1024:
+                slot = 0
+            dtcm = 0x10000 + (2 + bank) * 256 * 1024 + slot * 64 * 1024
+            ddr = c_ddr + (m_half * HALF + row) * c_stride + n_half * HALF * 4
             expected_store_addresses.append((dtcm, ddr))
     assert [(item["dtcm_address"], item["ddr_address"]) for item in stores] == expected_store_addresses
-    assert all(item["feed_cycles"] > 0 for item in stores[:-1]), stores
+    if not split_k:
+        assert all(item["feed_cycles"] > 0 for item in stores[:-1]), stores
     matmuls = [(item["a"], item["b"], item["c"]) for item in profile["events"]
                if item["event"] == "matmul"]
     # Independent C registers may issue in a different order. Each C register
@@ -528,11 +750,11 @@ async def run_gemm(dut, k, elf_name):
         accumulations = [(a, b) for a, b, target in matmuls if target == c]
         assert accumulations == [(0, even_b), (2, odd_b)] * (16 * (k // 128)), (c, accumulations)
     assert retirement_counts["matmul"] == len(matmuls), retirement_counts
-    assert retirement_counts["tma"] == len(profile["tma_intervals"]), retirement_counts
+    assert retirement_counts["tma"] == len(profile["tma_intervals"]) == tma_commands, retirement_counts
     metrics = dict(
         verified=True, dimensions=dict(m=M, k=k, n=N),
         output_tiles="four 256x256 FP32 quadrants",
-        output_tma_commands=len(stores), output_tma_bytes_per_command=64 * 1024,
+        output_tma_commands=len(stores), output_tma_bytes_per_command=writeback_rows * HALF * 4,
         store_activation_overlap_cycles=sum(item["feed_cycles"] for item in stores),
         dtcm_blocks=dict(inputs="blocks 0/1", c_ping_pong="blocks 2/3"),
         memory=summary, elapsed_cycles=cycles,
@@ -548,8 +770,9 @@ async def run_gemm(dut, k, elf_name):
     output.mkdir(parents=True, exist_ok=True)
     (output / "tma_dramsim3_gemm_profile.json").write_text(
         json.dumps(profile, indent=2) + "\n")
-    with gzip.open(output / "tma_dramsim3_gemm_samples.json.gz", "wt") as stream:
-        json.dump(profile_samples, stream)
+    if not long_stream:
+        with gzip.open(output / "tma_dramsim3_gemm_samples.json.gz", "wt") as stream:
+            json.dump(profile_samples, stream)
     (output / "tma_dramsim3_gemm_metrics.json").write_text(
         json.dumps(metrics, indent=2) + "\n")
     dut._log.info("Verified TMA + DRAMsim3 GEMM: %s", json.dumps(metrics, sort_keys=True))

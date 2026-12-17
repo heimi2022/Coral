@@ -98,7 +98,7 @@ module rvv_backend_div_unit_divider
   logic                         r_sgn_en;
   logic                         r_sgn_d;
   logic                         r_sgn_q;
-`ifdef TB_SUPPORT
+`ifdef RVV_TRACE_META
   logic                         res_reuse_valid_p0;
 `endif
   
@@ -297,7 +297,7 @@ module rvv_backend_div_unit_divider
     result_quotient  = 'b0;
     result_remainder = 'b0;
     result_valid     = 'b0;
-`ifdef TB_SUPPORT
+`ifdef RVV_TRACE_META
     res_reuse_valid_p0 = 'b0;
 `endif
 
@@ -379,7 +379,7 @@ module rvv_backend_div_unit_divider
               count_en = 'b1;
               count_d  = 'b1;
 
-`ifdef TB_SUPPORT
+`ifdef RVV_TRACE_META
               res_reuse_valid_p0 = 1'b1;
 `endif
             end

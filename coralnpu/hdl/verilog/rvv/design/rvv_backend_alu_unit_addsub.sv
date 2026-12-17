@@ -1537,7 +1537,7 @@ module rvv_backend_alu_unit_addsub
 //
 // submit result to ROB
 //
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     assign result.uop_pc          = alu_uop.uop_pc;
   `endif
     assign result.rob_entry       = alu_uop.rob_entry;

@@ -1623,7 +1623,7 @@ module rvv_backend_alu_unit_execution_p1
   // get result_uop
   always_comb begin
     // initial the data
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     result.uop_pc    = alu_uop.uop_pc;
   `endif
     result.rob_entry = alu_uop.rob_entry;

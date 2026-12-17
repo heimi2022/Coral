@@ -7,7 +7,7 @@ typedef enum logic [0:0]{
 } DIV_SIGN_SRC_e;   
 
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]         uop_pc;
 `endif
   FUNCT6_u                        uop_funct6;
@@ -18,7 +18,7 @@ typedef struct packed {
 
 `ifdef ZVE32F_ON
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]         uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]  rob_entry;

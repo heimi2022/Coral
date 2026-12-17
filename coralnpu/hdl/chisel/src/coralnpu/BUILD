@@ -313,8 +313,8 @@ chisel_test(
     name = "coralnpu_memory_issue_tests",
     size = "large",
     srcs = [
-        "scalar/MemoryIssueUnitTest.scala",
         "scalar/MatrixMemoryOrderRangeTest.scala",
+        "scalar/MemoryIssueUnitTest.scala",
         "scalar/TmaMemoryOrderRangeTest.scala",
         "scalar/VectorMemoryOrderRangeTest.scala",
     ],
@@ -451,8 +451,8 @@ chisel_library(
     name = "tma",
     srcs = ["Tma.scala"],
     resources = [
-        "//hdl/verilog/utils:tma_rtl",
         "//hdl/verilog/matrix:fifo.sv",
+        "//hdl/verilog/utils:tma_rtl",
     ],
     deps = [
         ":coralnpu_base",
@@ -512,8 +512,8 @@ chisel_library(
         ":coralnpu_scalar",
         ":dtcm_1mb",
         ":dtcm_1mb_128",
-        ":tma",
         ":srams",
+        ":tma",
         "//hdl/chisel/src/bus",
         "//hdl/chisel/src/common",
         "//hdl/chisel/src/common:instruction_buffer",
@@ -650,19 +650,32 @@ template_rule(
     {
         "matrix_core_axi_cc_library": {
             "module_name": "MatrixCoreMiniAxi",
-            "extra_outs": ["VMatrixCoreMiniAxi_parameters.h", "MatrixCoreMiniAxi.zip"],
+            "extra_outs": [
+                "VMatrixCoreMiniAxi_parameters.h",
+                "MatrixCoreMiniAxi.zip",
+            ],
             "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + ["--itcmSizeKBytes=8"],
         },
         "matrix_core_axi_itcm64_cc_library": {
             "module_name": MATRIX_CORE_ITCM64_TOP,
-            "extra_outs": ["V" + MATRIX_CORE_ITCM64_TOP + "_parameters.h", MATRIX_CORE_ITCM64_TOP + ".zip"],
-            "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + ["--itcmSizeKBytes=64", "--dtcmSizeKBytes=1088"],
+            "extra_outs": [
+                "V" + MATRIX_CORE_ITCM64_TOP + "_parameters.h",
+                MATRIX_CORE_ITCM64_TOP + ".zip",
+            ],
+            "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + [
+                "--itcmSizeKBytes=64",
+                "--dtcmSizeKBytes=1088",
+                "--synthesisArchive",
+            ],
         },
     },
     chisel_lib = ":coralnpu",
     emit_class = "coralnpu.EmitCore",
     # Leave memory for firtool on 8 GiB WSL hosts; SerialGC also limits JVM overhead.
-    emit_jvm_flags = ["-Xmx1900m", "-XX:+UseSerialGC"],
+    emit_jvm_flags = [
+        "-Xmx1900m",
+        "-XX:+UseSerialGC",
+    ],
     vopts = CORE_MINI_AXI_VOPTS,
 )
 

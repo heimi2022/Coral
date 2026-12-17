@@ -762,7 +762,7 @@ module rvv_backend_decode_unit_lsu_de2
   // assign result to output
   generate
     for(j=0;j<`NUM_DE_UOP;j++) begin: ASSIGN_RES
-    `ifdef TB_SUPPORT
+    `ifdef RVV_RETIRE_META
       assign uop[j].uop_pc                = lcmd.cmd.inst_pc;
     `endif  
       assign uop[j].uop_funct3            = inst_funct3;

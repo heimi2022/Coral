@@ -4,7 +4,7 @@
 //FMA subunit struct, 
 typedef struct packed {   
   logic   [3:0]                       ftype;
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic   [`PC_WIDTH-1:0]             uop_pc;
 `endif
   logic   [`ROB_DEPTH_WIDTH-1:0]      rob_entry;
@@ -26,7 +26,7 @@ typedef struct packed {
 
 // Tag struct
 typedef struct packed {
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   logic     [`PC_WIDTH-1:0]           uop_pc;
 `endif
   logic     [`ROB_DEPTH_WIDTH-1:0]    rob_entry;

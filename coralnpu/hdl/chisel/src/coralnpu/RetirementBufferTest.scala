@@ -32,7 +32,7 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
       val nRetired = Output(UInt(log2Ceil(p.retirementBufferSize + 1).W))
     })
 
-    val rob = Module(new RetirementBuffer(p, mini = false))
+    val rob = Module(new RetirementBuffer(p))
     rob.io.tmaInstr := VecInit.fill(p.instructionLanes)(false.B)
     rob.io.tmaComplete := 0.U.asTypeOf(rob.io.tmaComplete)
     rob.io.pcQuery.valid := io.pcQuery.valid

@@ -176,7 +176,7 @@ module rvv_backend_rob
         else begin
             for (int k=0; k<`NUM_SMPORT; k++) begin
                 if (wr_valid_pu2rob[k]) begin
-                  `ifdef TB_SUPPORT
+                  `ifdef RVV_RETIRE_META
                     res_mem[wr_pu2rob[k].rob_entry].uop_pc    <= wr_pu2rob[k].uop_pc;
                   `endif                
                     res_mem[wr_pu2rob[k].rob_entry].w_valid   <= wr_pu2rob[k].w_valid;
@@ -241,7 +241,7 @@ module rvv_backend_rob
         `rvv_forbid( uop_done[wind_uop_rptr[i]] && !entry_valid[i] )
         else $error("ROB: Write back to ROB entry[%d] while entry is invalid", i);
 
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         `rvv_forbid( uop_done[wind_uop_rptr[i]] && entry_valid[i] && (res_mem[wind_uop_rptr[i]].uop_pc !== uop_info[i].uop_pc) )
         else $error("ROB: Result pc written back to ROB is mismacth: res_mem[%d].uop_pc(0x%08x) != uop_info[%d].uop_pc(0x%08x)", i, res_mem[wind_uop_rptr[i]].uop_pc, i, uop_info[i].uop_pc);
       `endif
@@ -274,7 +274,7 @@ module rvv_backend_rob
             assign rd_valid_rob2rt[i] = uop_valid_rob2rt[i] & uop_done[wind_uop_rptr[i]] & rd_valid_rob2rt[i-1] & ~trap_flag[wind_uop_rptr[i]-1'b1];
           end
         // retire_uop data
-        `ifdef TB_SUPPORT          
+        `ifdef RVV_RETIRE_META
           assign rd_rob2rt[i].uop_pc          = uop_rob2rt[i].uop_pc;
           assign rd_rob2rt[i].last_uop_valid  = uop_rob2rt[i].last_uop_valid;
         `endif          
@@ -302,7 +302,7 @@ module rvv_backend_rob
   // bypass ROB info to Dispatch
   generate
       for (i=0; i<`ROB_DEPTH; i++) begin : gen_rob2dp
-        `ifdef TB_SUPPORT
+        `ifdef RVV_RETIRE_META
           assign uop_rob2dp[i].uop_pc  = uop_info[i].uop_pc;
         `endif
           assign uop_rob2dp[i].valid   = entry_valid[i];

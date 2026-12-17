@@ -62,7 +62,7 @@ module rvv_backend_lsu_remap
   // remap
   generate
     for(i=0;i<`NUM_LSU;i++) begin: GET_RESULT
-      `ifdef TB_SUPPORT
+      `ifdef RVV_RETIRE_META
         assign result[i].uop_pc    = mapinfo[i].uop_pc;
       `endif
         assign result[i].rob_entry = mapinfo[i].rob_entry;

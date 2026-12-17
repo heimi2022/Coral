@@ -307,7 +307,7 @@ module rvv_backend_div_unit
   );
 
   // register information 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign res_info.uop_pc      = div_uop.uop_pc;
 `endif
   assign res_info.uop_funct6  = uop_funct6;
@@ -502,7 +502,7 @@ module rvv_backend_div_unit
 //
 // submit result to ROB
 //
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign result.uop_pc    = res_info_d1.uop_pc;
 `endif
   assign result_valid     = result_all_valid;

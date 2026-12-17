@@ -162,7 +162,7 @@ module RvvCore #(parameter N = 4,
     UOP_LSU2RVV_t     [`NUM_LSU-1:0]          uop_lsu_lsu2rvv;
     always_comb begin
       for (int i = 0; i < `NUM_LSU; i++) begin
-        `ifdef TB_SUPPORT
+        `ifdef RVV_TRACE_META
               uop_lsu_lsu2rvv[i].uop_pc = 0;
               uop_lsu_lsu2rvv[i].uop_index = 0;
         `endif

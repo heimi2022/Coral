@@ -1,6 +1,12 @@
 `ifndef HDL_VERILOG_RVV_DESIGN_RVV_DEFINE_SVH
 `define HDL_VERILOG_RVV_DESIGN_RVV_DEFINE_SVH
 
+// PC and final-uop metadata are required by the integrated retirement path.
+// Keep this separate from the historical testbench macro.
+`ifndef RVV_RETIRE_META
+`define RVV_RETIRE_META
+`endif
+
 `ifndef RVV_CONFIG_SVH
 `ifndef RVV_CONFIG_SVH
 `include "rvv_backend_config.svh"
@@ -107,7 +113,7 @@
 
 `ifdef ZVE32F_ON
   `define LAST_UOP_VLD        1
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     `define FP_RDT_TAG_WIDTH  (`LAST_UOP_VLD+`PC_WIDTH+`ROB_DEPTH_WIDTH)
   `else
     `define FP_RDT_TAG_WIDTH  (`LAST_UOP_VLD+`ROB_DEPTH_WIDTH)

@@ -129,7 +129,7 @@ module rvv_backend_alu_unit
         alu_uop_p1_in                     = result_addsub_p0;
       end
       result_valid_shift_p0: begin        
-      `ifdef TB_SUPPORT 
+      `ifdef RVV_RETIRE_META
         alu_uop_p1_in.uop_pc              = result_shift_p0.uop_pc;
       `endif
         alu_uop_p1_in.rob_entry           = result_shift_p0.rob_entry;
@@ -138,7 +138,7 @@ module rvv_backend_alu_unit
         alu_uop_p1_in.vsat_cout.vsaturate = result_shift_p0.vsaturate;
       end
       result_valid_other_p0: begin
-      `ifdef TB_SUPPORT 
+      `ifdef RVV_RETIRE_META
         alu_uop_p1_in.uop_pc              = result_other_p0.uop_pc;
       `endif
         alu_uop_p1_in.rob_entry           = result_other_p0.rob_entry;
@@ -147,7 +147,7 @@ module rvv_backend_alu_unit
         alu_uop_p1_in.vsat_cout.vsaturate = result_other_p0.vsaturate;
       end
       result_valid_mask_p0: begin
-      `ifdef TB_SUPPORT 
+      `ifdef RVV_RETIRE_META
         alu_uop_p1_in.uop_pc              = result_mask_p0.uop_pc;
       `endif
         alu_uop_p1_in.rob_entry           = result_mask_p0.rob_entry;

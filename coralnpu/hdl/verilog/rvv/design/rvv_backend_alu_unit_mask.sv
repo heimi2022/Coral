@@ -382,7 +382,7 @@ module rvv_backend_alu_unit_mask
 
   always_comb begin
     // initial
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     result.uop_pc    = alu_uop.uop_pc;
   `endif
     result.rob_entry = rob_entry;

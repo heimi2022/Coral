@@ -144,7 +144,7 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
     // CROB: PROB 保存详细指令，LROB 按程序顺序管理逻辑段。
     val probSegmentCount = 16
     val probSegmentSize = 4
-    val lrobSize = 48
+    val lrobSize = 64
     def probSize: Int = probSegmentCount * probSegmentSize
     // Compatibility name for structures sized by physical ROB storage.
     def retirementBufferSize: Int = probSize

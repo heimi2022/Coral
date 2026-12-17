@@ -95,7 +95,7 @@ module rvv_backend_fdiv_wrapper(
   );
 
   // register information 
-`ifdef TB_SUPPORT
+`ifdef RVV_RETIRE_META
   assign uop_info.uop_pc    = fdiv_uop.uop_pc;
 `endif
   assign uop_info.rob_entry = fdiv_uop.rob_entry;
@@ -173,7 +173,7 @@ module rvv_backend_fdiv_wrapper(
       assign result.fpexp[i*4+:4] = {4{sub_fpexp[i]}};
     end
     assign result_valid     = &sub_result_vld;
-  `ifdef TB_SUPPORT
+  `ifdef RVV_RETIRE_META
     assign result.uop_pc    = uop_info_d1.uop_pc;
   `endif
     assign result.rob_entry = uop_info_d1.rob_entry;

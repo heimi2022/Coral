@@ -161,7 +161,6 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_pc; \
   sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_inst; \
   sc_signal<sc_bv<KP_retirementBufferIdxWidth>> io_debug_rb_inst_##x##_bits_idx; \
-  sc_signal<sc_bv<32>> io_debug_rb_inst_##x##_bits_data; \
   sc_signal<bool> io_debug_rb_inst_##x##_bits_trap;
   REPEAT(DECL_RB_DEBUG, KP_retirementLanes);
 #undef DECL_RB_DEBUG
@@ -336,7 +335,6 @@ static void Core_run(const char* name, const char* bin, const int cycles,
   core.io_debug_rb_inst_##x##_bits_pc(io_debug_rb_inst_##x##_bits_pc); \
   core.io_debug_rb_inst_##x##_bits_inst(io_debug_rb_inst_##x##_bits_inst); \
   core.io_debug_rb_inst_##x##_bits_idx(io_debug_rb_inst_##x##_bits_idx); \
-  core.io_debug_rb_inst_##x##_bits_data(io_debug_rb_inst_##x##_bits_data); \
   core.io_debug_rb_inst_##x##_bits_trap(io_debug_rb_inst_##x##_bits_trap);
   REPEAT(BIND_RB_DEBUG, KP_retirementLanes);
 #undef BIND_RB_DEBUG
