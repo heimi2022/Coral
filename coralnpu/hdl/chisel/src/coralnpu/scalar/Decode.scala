@@ -879,9 +879,10 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
             // Register file bus address port.
             // Pointer chasing bypass if immediate is zero.
             // Load/Store immediate selection keys off bit5, and RET off bit6.
-            val matrixMemory = if (p.enableMatrix && i == 0) io.matrixMem.get.valid else false.B
-            val directOperands = matrixMemory || d.tma
-            io.busRead(i).valid := io.lsu(i).valid || matrixMemory ||
+            val isMatrixMemory = if (p.enableMatrix && i == 0) d.isMatrixLoadStore() else false.B
+            val matrixMemoryValid = if (p.enableMatrix && i == 0) io.matrixMem.get.valid else false.B
+            val directOperands = isMatrixMemory || d.tma
+            io.busRead(i).valid := io.lsu(i).valid || matrixMemoryValid ||
                 (if (i == 0) io.tma.valid else false.B)
             io.busRead(i).bypass := !directOperands && d.inst(31,25) === 0.U &&
                 Mux(!d.inst(5) || d.inst(6), d.inst(24,20) === 0.U, d.inst(11,7) === 0.U)

@@ -156,7 +156,8 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0) {
     // 逻辑年龄容量由 LROB 段数和每段指令数直接确定。
     def robAgeIndexWidth: Int = math.max(1, log2Ceil(lrobInstructionCapacity))
     // 硬件与验证配置统一限制退休宽度，避免为整个 ROB 生成顺序读取网络。
-    val retirementLanes = 16
+    val retirementLanes = 4
+    def retirementWidth: Int = math.min(retirementLanes, probSize)
     // Shared dependency capacity for queued and issued matrix register commands.
     val matrixScoreboardDepth = 24
     // Matrix commands can wait here independently of the MatrixCore execution

@@ -562,7 +562,7 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
   }
 
   "Dispatch matrix memory operation and element width from unified metadata" in {
-    simulate(new Tester) { dut =>
+    simulate(new Tester(testRobSpace = true)) { dut =>
       dut.io.matrixZero_ready.poke(true.B)
       val inst = encodeMatrixMem(
         kind = 2, store = true, rs2 = 9, rs1 = 7, elemWidth = 2, reg = 5)
@@ -573,6 +573,17 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
       dut.io.inst_brchFwd.poke(false.B)
       dut.io.retirement_buffer_empty.poke(true.B)
 
+      dut.io.retirement_buffer_nSpace.get.poke(0.U)
+      dut.io.inst_ready.expect(false.B)
+      dut.io.matrixMem_valid.expect(false.B)
+      dut.io.busRead_valid.expect(false.B)
+      dut.io.busRead_bypass.expect(false.B)
+      dut.io.busRead_immen.expect(false.B)
+      dut.io.busRead_immed.expect(0.U)
+      dut.clock.step()
+
+      dut.io.retirement_buffer_nSpace.get.poke(1.U)
+      dut.io.inst_ready.expect(true.B)
       dut.io.matrixMem_valid.expect(true.B)
       dut.io.matrixMem_op.expect(MatrixMemOp.ST_C.litValue.U)
       dut.io.matrixMem_reg.expect(5.U)

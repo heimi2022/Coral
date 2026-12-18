@@ -18,7 +18,7 @@ import chisel3._
 
 import java.io.{File, FileOutputStream}
 import java.util.zip._
-import java.nio.file.{Paths, Files, StandardOpenOption}
+import java.nio.file.{Paths, Files, StandardCopyOption, StandardOpenOption}
 import java.nio.charset.{StandardCharsets}
 import coralnpu.rvv.{RvvCore}
 import _root_.circt.stage.ChiselStage
@@ -229,12 +229,15 @@ object EmitCore extends App {
                     readFileList("filelist.f")).distinct.filterNot(name =>
                     name.startsWith("verification/") || name.endsWith("_sim.sv") ||
                         macroModels.contains(name) || unusedVectorFloat.contains(name))
-                val defines = Seq("+define+SYNTHESIS") ++
-                    Option.when(p.enableRvv)("+define+VLEN_" + p.rvvVlen).toSeq
-                Files.write(Paths.get(splitDir, "synth.f"),
-                    (defines ++ Seq("+incdir+.") ++ sources).mkString("", "\n", "\n")
-                        .getBytes(StandardCharsets.UTF_8))
-                synthesisFiles = sources.toSet + "synth.f"
+                val defines = Seq("`define SYNTHESIS") ++
+                    Option.when(p.enableRvv)("`define VLEN_" + p.rvvVlen).toSeq
+                // Resolve RTL paths from 3-SYN/flist.v after the split RTL is placed in 1-RTL.
+                val includes = sources.map(name => "`include \"../1-RTL/" + name + "\"")
+                val flistName = "flist.v"
+                val flist = Files.write(Paths.get(splitDir, flistName),
+                    (defines ++ includes).mkString("", "\n", "\n").getBytes(StandardCharsets.UTF_8))
+                Files.copy(flist, Paths.get(targetDir, flistName), StandardCopyOption.REPLACE_EXISTING)
+                synthesisFiles = sources.toSet + flistName
             }
             val zip = new ZipOutputStream(new FileOutputStream(
                 targetDir + "/" + coreName + ".zip"))

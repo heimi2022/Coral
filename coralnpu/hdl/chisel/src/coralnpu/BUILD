@@ -661,6 +661,7 @@ template_rule(
             "extra_outs": [
                 "V" + MATRIX_CORE_ITCM64_TOP + "_parameters.h",
                 MATRIX_CORE_ITCM64_TOP + ".zip",
+                "flist.v",
             ],
             "gen_flags": MATRIX_CORE_AXI_GEN_FLAGS + [
                 "--itcmSizeKBytes=64",

@@ -657,10 +657,9 @@ class Csr(p: Parameters) extends Module {
 
     val minstret_written = is_csr_write && (minstretEn || minstrethEn)
     val minstretThisCycle = io.counters.nRetired
-    // At most one instruction per scalar issue lane can retire in a cycle.
     // Build the high-half carry from only the affected low bits instead of
     // forwarding a 33-bit adder carry into minstretHi's clock enable.
-    val retireCountWidth = log2Ceil(p.instructionLanes + 1)
+    val retireCountWidth = log2Ceil(p.retirementWidth + 1)
     val minstretIncrement = minstretThisCycle(retireCountWidth - 1, 0)
     val minstretLoNext = minstretLo + minstretIncrement.pad(32)
     val minstretCarryLowSum =

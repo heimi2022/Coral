@@ -137,7 +137,7 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
     (BigInt(phase) << p.robAgeIndexWidth) | BigInt(index)
   }
 
-  "retire a full physical ROB in 16-entry windows" in {
+  "retire a full physical ROB in configured retirement windows" in {
       simulate(new Tester) { dut =>
         val pcs = (0 until dut.p.retirementBufferSize).map(i => 0x100 + 4 * i)
         // 未完成的队首 Store 挡住年轻项，使整个物理 ROB 填满并完成写指针回绕。
@@ -265,16 +265,18 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
 
   "retire compressed segments atomically when the retirement window begins mid-segment" in {
     simulate(new Tester) { dut =>
-      val pcs = (0 until 24).map(i => 0x2000 + i * 4)
-      for (age <- 0 until 3) {
+      val segmentSize = dut.p.probSegmentSize
+      val headAge = segmentSize - 1
+      val pcs = (0 until 6 * segmentSize).map(i => 0x2000 + i * 4)
+      for (age <- 0 until headAge) {
         enqueue(dut, Seq(pcs(age)))
         dut.io.done(0).valid.poke(true.B)
         dut.io.done(0).bits.poke(age.U)
         dut.clock.step()
       }
-      enqueue(dut, Seq(pcs(3)), stores = true)
-      enqueue(dut, pcs.drop(4))
-      for (batch <- (4 until 24).grouped(2)) {
+      enqueue(dut, Seq(pcs(headAge)), stores = true)
+      enqueue(dut, pcs.drop(segmentSize))
+      for (batch <- (segmentSize until pcs.size).grouped(2)) {
         for (port <- 0 until 2) {
           dut.io.done(port).valid.poke(true.B)
           dut.io.done(port).bits.poke(batch(port).U)
@@ -284,15 +286,23 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
       for (port <- dut.io.done) port.valid.poke(false.B)
       dut.clock.step()
       dut.io.storeComplete.valid.poke(true.B)
-      dut.io.storeComplete.bits.poke(3.U)
+      dut.io.storeComplete.bits.poke(headAge.U)
       dut.clock.step()
       dut.io.storeComplete.valid.poke(false.B)
-      // 5 个未压缩项 + 一个完整压缩段；不能再从下一个压缩段取 3 项。
-      expectRetired(dut, pcs.slice(3, 16))
-      dut.clock.step()
-      expectRetired(dut, pcs.drop(16))
-      for (lane <- 0 until 8) dut.io.compressed(lane).expect(true.B)
-      dut.clock.step()
+      // 首拍先退休队首 Store，余下窗口只能容纳完整的压缩段。
+      val firstWindowEnd = segmentSize + (dut.p.retirementWidth - 1) / segmentSize * segmentSize
+      val alignedWindowSize = dut.p.retirementWidth / segmentSize * segmentSize
+      val batches = Iterator.single(pcs.slice(headAge, firstWindowEnd)) ++
+        pcs.drop(firstWindowEnd).grouped(alignedWindowSize)
+      for ((batch, cycle) <- batches.zipWithIndex) {
+        expectRetired(dut, batch)
+        for (lane <- batch.indices) {
+          dut.io.compressed(lane).expect((cycle != 0 || lane != 0).B)
+          dut.io.retiredTraps(lane).expect(false.B)
+        }
+        dut.clock.step()
+        dut.io.nRetired.expect(batch.size.U)
+      }
       dut.io.empty.expect(true.B)
     }
   }

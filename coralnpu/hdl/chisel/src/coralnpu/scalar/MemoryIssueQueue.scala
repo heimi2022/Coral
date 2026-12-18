@@ -191,8 +191,11 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     private val alignedOps = Aligner(io.enq)
     private val enqCount = PopCount(alignedOps.map(_.valid))
     private val count = RegInit(0.U(countBits.W))
+    // count 只统计有效项。每拍压紧上拍的空洞，本拍至多产生一个新空洞。
+    private val holeValid = RegInit(false.B)
+    private val holeIndex = RegInit(0.U(entryIndexBits.W))
     private val entries = Reg(Vec(depth, new MemoryIssueEntry(p)))
-    // QUEUED 元数据覆盖整个可见窗口；登记项按队列不变量形成连续前缀。
+    // QUEUED 元数据覆盖整个可见窗口；跳过空洞后，登记项形成连续前缀。
     private val tracked = RegInit(VecInit.fill(visibleDepth)(false.B))
     // checked 表示对应 QUEUED 项在当前一轮重查中已经检查过。
     private val checked = RegInit(VecInit.fill(visibleDepth)(false.B))
@@ -203,7 +206,9 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     // 完成或执行端恢复接收时，逐项重查已登记但仍在队列中的命令。
     private val recheckPending = RegInit(false.B)
 
-    private val visibleValid = VecInit((0 until visibleDepth).map(i => i.U < count))
+    private val span = count + holeValid.asUInt
+    private val visibleValid = VecInit((0 until visibleDepth).map(i =>
+        i.U < span && !(holeValid && holeIndex === i.U)))
     private val queuedUnchecked = VecInit((0 until visibleDepth).map(i =>
         visibleValid(i) && tracked(i) && !checked(i)))
     private val untrackedVisible = VecInit((0 until visibleDepth).map(i =>
@@ -215,9 +220,12 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     private val candidateValid = chooseQueued || hasUntrackedVisible
     // 无待检查项时仍展示队首，供依赖方向/opcode 的执行端生成 ready。
     // 空优先编码器的默认索引可能指向无效项，导致错过 ready 上升后的重查。
+    private val headIndex = if (visibleDepth > 1) {
+        (holeValid && holeIndex === 0.U).asUInt
+    } else 0.U
     private val candidateIndex = Mux(chooseQueued,
         PriorityEncoder(queuedUnchecked.asUInt),
-        Mux(hasUntrackedVisible, PriorityEncoder(untrackedVisible.asUInt), 0.U))
+        Mux(hasUntrackedVisible, PriorityEncoder(untrackedVisible.asUInt), headIndex))
     // 候选索引按可见窗口编码；访问完整队列时补足索引位宽。
     private val candidateEntryIndex = candidateIndex.pad(entryIndexBits)
     private val candidate = entries(candidateEntryIndex)
@@ -272,7 +280,7 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     }
 
     private val queuedCount = PopCount(VecInit((0 until visibleDepth).map(i =>
-        (i.U < count) && tracked(i))))
+        visibleValid(i) && tracked(i))))
     // Tracker 完成冲突检查和登记；只有实际交付执行端时才移除候选项。
     io.issue.valid := io.trackerIssue
     io.issue.bits := candidate
@@ -282,16 +290,23 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
     private val remove = io.issue.valid
     private val removeIndex = candidateIndex
 
-    // 同周期出队和入队时，新项从移除后的队尾开始追加。
-    private val appendBase = count - remove.asUInt
+    // 只用已寄存的空洞决定宽数据搬移。新项写入压紧后的队尾。
+    private val appendBase = count
+    private def shiftAt(i: Int): Bool = holeValid && holeIndex <= i.U
+
+    holeValid := remove
+    when(remove) {
+        // 本拍候选也可能随上拍空洞左移，记录其移动后的槽号。
+        val movesLeft = holeValid && holeIndex < removeIndex
+        holeIndex := candidateEntryIndex - movesLeft.asUInt
+    }
     when(enqCount =/= 0.U || remove) {
-        count := appendBase + enqCount
+        count := count + enqCount - remove.asUInt
     }
 
     for (i <- 0 until depth) {
-        // removeIndex 处的候选可位于窗口中间；移除时将其后的项整体左移一格。
         val shiftedEntry = if (i < depth - 1) {
-            Mux(remove && removeIndex <= i.U, entries(i + 1), entries(i))
+            Mux(shiftAt(i), entries(i + 1), entries(i))
         } else {
             entries(i)
         }
@@ -307,53 +322,37 @@ class MemoryIssueQueue(p: Parameters, depth: Int) extends Module {
         }
     }
 
+    // 先按原槽号更新登记和重查结果，再和指令一起压紧。
+    // 窗口外移入的指令和新入队项均未登记，尾端补零。
+    private val nextTracked = Wire(Vec(visibleDepth, Bool()))
+    private val nextChecked = Wire(Vec(visibleDepth, Bool()))
     for (i <- 0 until visibleDepth) {
-        // 元数据只覆盖可见窗口；删除其中一项时同步左移。
-        val shiftedTracked = if (i + 1 < visibleDepth) {
-            Mux(remove && removeIndex <= i.U, tracked(i + 1), tracked(i))
-        } else {
-            Mux(remove && removeIndex <= i.U, false.B, tracked(i))
-        }
-        val shiftedChecked = if (i + 1 < visibleDepth) {
-            Mux(remove && removeIndex <= i.U, checked(i + 1), checked(i))
-        } else {
-            Mux(remove && removeIndex <= i.U, false.B, checked(i))
-        }
-        val appendHit = (0 until p.instructionLanes).map(j =>
-            alignedOps(j).valid && appendBase + j.U === i.U).reduce(_ || _)
-
-        // 新登记优先于默认搬移；追加到该槽时清空旧元数据。
-        when(reserveFire && candidateIndex === i.U) {
-            tracked(i) := true.B
-        }.elsewhen(appendHit) {
-            tracked(i) := false.B
-        }.otherwise {
-            tracked(i) := shiftedTracked
-        }
-
-        // checked 的优先级：新重查事件清零，其次记录本轮结果，否则随队列项搬移。
-        when(io.recheckEvent) {
-            checked(i) := false.B
-        }.elsewhen(reserveFire && candidateIndex === i.U) {
-            checked(i) := true.B
-        }.elsewhen(chooseQueued && io.candidate.valid && !io.trackerIssue &&
-            candidateIndex === i.U) {
-            checked(i) := true.B
-        }.elsewhen(appendHit) {
-            checked(i) := false.B
-        }.otherwise {
-            checked(i) := shiftedChecked
-        }
+        val selected = candidateIndex === i.U
+        val retained = visibleValid(i) && !(remove && selected)
+        val reserved = reserveFire && selected
+        val rechecked = chooseQueued && io.candidate.valid && selected
+        nextTracked(i) := retained && (tracked(i) || reserved)
+        nextChecked(i) := retained && !io.recheckEvent &&
+            (checked(i) || reserved || rechecked)
+    }
+    for (i <- 0 until visibleDepth) {
+        val fromNextTracked = if (i + 1 < visibleDepth) nextTracked(i + 1) else false.B
+        val fromNextChecked = if (i + 1 < visibleDepth) nextChecked(i + 1) else false.B
+        tracked(i) := Mux(shiftAt(i), fromNextTracked, nextTracked(i))
+        checked(i) := Mux(shiftAt(i), fromNextChecked, nextChecked(i))
     }
 
     assert(count <= depth.U)
+    assert(!holeValid || (count < depth.U && holeIndex <= count))
+    assert(!remove || (io.candidate.valid && visibleValid(candidateIndex)))
     assert(enqCount <= io.nSpace)
     assert(queuedCount <= visibleDepth.U)
     for (i <- 0 until visibleDepth) {
-        assert(!tracked(i) || i.U < count)
-    }
-    if (visibleDepth > 1) {
-        assert(!tracked(1) || tracked(0))
+        assert(!tracked(i) || visibleValid(i))
+        assert(!checked(i) || tracked(i))
+        if (i > 0) {
+            assert(!tracked(i) || !untrackedVisible.take(i).reduce(_ || _))
+        }
     }
     when(reserveFire) {
         assert(candidateIndex < visibleDepth.U)

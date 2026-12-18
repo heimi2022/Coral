@@ -82,7 +82,7 @@ class RetirementBuffer(p: Parameters) extends Module {
     val bufferSize = p.probSize
     assert(bufferSize >= p.instructionLanes)
     assert(bufferSize >= io.writeDataScalar.length)
-    val retirementWidth = math.min(p.retirementLanes, bufferSize)
+    val retirementWidth = p.retirementWidth
     require(retirementWidth >= p.probSegmentSize,
         "Retirement width must allow an entire compressed segment to retire")
     require(p.probSize == p.probSegmentCount * p.probSegmentSize)

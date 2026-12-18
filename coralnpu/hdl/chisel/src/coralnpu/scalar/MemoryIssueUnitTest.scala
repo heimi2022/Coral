@@ -222,6 +222,53 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     driver
   }
 
+  "Compact a previous hole while issuing and accepting four new entries" in {
+    simulate(new MemoryIssueQueue(parameters(), 16)) { dut =>
+      def cycle(ids: Seq[Int] = Nil, issue: Boolean = false,
+                reserve: Boolean = false, wake: Boolean = false): Unit = {
+        dut.io.trackerIssue.poke(issue.B)
+        dut.io.trackerReserved.poke(reserve.B)
+        dut.io.recheckEvent.poke(wake.B)
+        for (i <- 0 until 4) {
+          dut.io.enq(i).valid.poke((i < ids.size).B)
+          if (i < ids.size) pokeAge(dut.io.enq(i).bits.robAge, ids(i))
+        }
+        dut.clock.step()
+      }
+
+      def expectCandidate(id: Int, tracked: Boolean = false): Unit = {
+        dut.io.selection.valid.expect(true.B)
+        dut.io.selection.bits.robAge.index.expect(id.U)
+        dut.io.candidate.bits.tracked.expect(tracked.B)
+      }
+
+      cycle(1 to 4)
+      cycle(5 to 8, reserve = true)
+      expectCandidate(2)
+      cycle(9 to 12, issue = true)
+      expectCandidate(3)
+      cycle(13 to 16, issue = true)
+      expectCandidate(4)
+      cycle(17 to 18, reserve = true)
+      dut.io.nSpace.expect(0.U)
+      cycle(wake = true)
+      dut.io.recheckEvent.poke(false.B)
+      expectCandidate(1, tracked = true)
+      cycle(issue = true)
+      dut.io.nSpace.expect(1.U)
+      expectCandidate(4, tracked = true)
+      cycle(Seq(19), issue = true)
+      for (id <- 5 to 19) {
+        expectCandidate(id)
+        cycle(issue = true)
+      }
+      dut.io.pending.expect(false.B)
+      dut.io.nSpace.expect(16.U)
+      cycle(20 to 23)
+      expectCandidate(20)
+    }
+  }
+
   "Keep a register-blocked matrix STORE visible to younger scalar LOADs" in {
     simulate(new Tester) { dut =>
       val d = initialize(dut)
