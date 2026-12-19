@@ -173,7 +173,11 @@ module matrix_dma_dtcm_load_tb;
             mem_rows_i = row_count[index];
             mem_cols_i = (index == 1) ? row_bytes[index]/2 : row_bytes[index];
             do @(posedge clk); while (!mem_ready_o);
+            if (index == 0 && busy_o !== 1'b0)
+                $fatal(1, "First load asserted busy before the FIFO captured it");
             @(negedge clk);
+            if (busy_o !== 1'b1)
+                $fatal(1, "Accepted load missing from busy state");
             mem_valid_i = 1'b0;
         end
     endtask

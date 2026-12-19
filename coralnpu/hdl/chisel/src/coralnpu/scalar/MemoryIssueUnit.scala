@@ -66,7 +66,8 @@ class MemoryIssueUnit(p: Parameters) extends Module {
     io.tmaIssue.valid := queue.io.issue.valid && selected.isTma
     io.tmaIssue.bits := MemoryIssueEntry.toTma(selected, p)
     // Commands that have left the issue queue must still keep fences/WFI busy.
-    private val tmaOutstanding = RegInit(0.U(log2Ceil(p.lrobInstructionCapacity + 1).W))
+    // 每条 TMA 占用数据和描述符两个 Tracker 槽，当前 16 个槽最多容纳 8 条。
+    private val tmaOutstanding = RegInit(0.U(4.W))
     when(io.tmaIssue.fire =/= io.tmaComplete.valid) {
         tmaOutstanding := Mux(io.tmaIssue.fire,
             tmaOutstanding + 1.U, tmaOutstanding - 1.U)
@@ -74,7 +75,7 @@ class MemoryIssueUnit(p: Parameters) extends Module {
     when(io.tmaComplete.valid) {
         assert(tmaOutstanding =/= 0.U || io.tmaIssue.fire)
     }
-    io.tmaActive := tmaOutstanding =/= 0.U || io.tmaIssue.fire
+    io.tmaActive := tmaOutstanding =/= 0.U
 
     // 执行端 ready 仅表示 slot 空闲，不依赖本端 valid。
     // 队列获准交付时才移除命令，并分配或提升对应的 Tracker 记录。

@@ -222,6 +222,73 @@ class MemoryIssueUnitSpec extends AnyFreeSpec with ChiselSim {
     driver
   }
 
+  "Check RVV segment addresses for positive, zero and negative local strides" in {
+    class AddressTester extends Module {
+      val p = parameters()
+      val io = IO(new Bundle {
+        val base = Input(UInt(32.W))
+        val stride = Input(UInt(32.W))
+        val elemWidth = Input(UInt(3.W))
+        val emul = Input(UInt(3.W))
+        val lastField = Input(UInt(3.W))
+        val start = Input(Bool())
+        val writeback = Input(Bool())
+        val addrs = Output(Vec(p.rvvVlenb, UInt(CoralMemoryMap.AddressBits.W)))
+      })
+      val cmd = WireDefault(0.U.asTypeOf(new LsuUOp(p)))
+      cmd.op := LsuOp.VLOAD_STRIDED
+      cmd.addr := io.base
+      cmd.data := io.stride
+      cmd.elemWidth.get := io.elemWidth
+      cmd.nfields.get := io.lastField
+      cmd.emul_data.get := io.emul
+      val slot = RegInit(LsuSlot.inactive(p, p.rvvVlenb))
+      when(io.start) {
+        val entry = MemoryIssueEntry.fromLsu(cmd, p)
+        slot := LsuSlot.fromLsuUOp(MemoryIssueEntry.toLsu(entry, p), p, p.rvvVlenb)
+      }.elsewhen(io.writeback) {
+        slot := slot.writebackUpdate()
+      }
+      val rvv = WireDefault(0.U.asTypeOf(new coralnpu.rvv.Rvv2Lsu(p)))
+      rvv.mask.valid := true.B
+      rvv.mask.bits := "hffff".U
+      val updated = slot.vectorUpdate(rvv)
+      io.addrs := updated.addrs
+    }
+
+    simulate(new AddressTester) { dut =>
+      val limit = 1L << CoralMemoryMap.AddressBits
+      for {
+        (width, bytes) <- Seq((0, 1), (5, 2), (6, 4))
+        (base, stride) <- Seq((0L, 8L), (512L, -8L), (limit - 32, -4L),
+                              (62L, 4L), (limit - 32, 0L), (limit - 512, 8L))
+        (emul, fields) <- Seq((0, 8), (1, 3), (2, 1))
+      } {
+        dut.io.base.poke(base.U)
+        dut.io.stride.poke((stride & 0xffffffffL).U)
+        dut.io.elemWidth.poke(width.U)
+        dut.io.emul.poke(emul.U)
+        dut.io.lastField.poke((fields - 1).U)
+        dut.io.writeback.poke(false.B)
+        dut.io.start.poke(true.B)
+        dut.clock.step()
+        dut.io.start.poke(false.B)
+        for (group <- 0 until (1 << emul); field <- 0 until fields) {
+          dut.io.writeback.poke(false.B)
+          dut.clock.step(2)
+          for (i <- 0 until 16) {
+            val element = (group * 16 + i) / bytes
+            val addr = base + field * bytes + element * stride + i % bytes
+            require(addr >= 0 && addr < limit)
+            dut.io.addrs(i).expect(addr.U)
+          }
+          dut.io.writeback.poke(true.B)
+          dut.clock.step()
+        }
+      }
+    }
+  }
+
   "Compact a previous hole while issuing and accepting four new entries" in {
     simulate(new MemoryIssueQueue(parameters(), 16)) { dut =>
       def cycle(ids: Seq[Int] = Nil, issue: Boolean = false,

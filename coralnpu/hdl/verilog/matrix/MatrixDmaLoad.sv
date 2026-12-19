@@ -247,6 +247,6 @@ module MatrixDmaLoad #(
         end
     end
 
-    // 覆盖等待、执行、读返回和完成通知阶段；busy 与能否继续入队相互独立。
-    assign busy_o = active || !cmd_empty || cmd_push || data_valid_q || done_valid_o;
+    // 握手当拍由上游发射队列和 Scoreboard 覆盖，入队后由 FIFO 接续忙状态。
+    assign busy_o = active || !cmd_empty || data_valid_q || done_valid_o;
 endmodule

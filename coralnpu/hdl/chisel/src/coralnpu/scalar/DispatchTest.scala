@@ -513,14 +513,14 @@ class ScalarDispatchSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
-  "Hold WFI and MPAUSE while queued or executing matrix work remains" in {
+  "Hold WFI, MPAUSE and FENCE.I while queued or executing matrix work remains" in {
     simulate(new Tester(testMatrixActive = true)) { dut =>
       dut.io.matrixZero_ready.poke(true.B)
       dut.io.inst_valid.poke(true.B)
       dut.io.inst_addr.poke(0.U)
       dut.io.inst_brchFwd.poke(false.B)
       dut.io.retirement_buffer_empty.poke(true.B)
-      for (inst <- Seq(0x10500073L, 0x08000073L)) {
+      for (inst <- Seq(0x10500073L, 0x08000073L, 0x0000100fL)) {
         dut.io.inst_bits.poke(inst.U)
         dut.io.matrixActive.get.poke(true.B)
         dut.io.inst_ready.expect(false.B)

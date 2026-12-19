@@ -131,9 +131,9 @@ object LsuOp extends ChiselEnum {
       LsuOp.isVector(op) -> 16.U,
     ))
 
-    val halfAlignedAddress = address(31, 1) << 1.U
-    val wordAlignedAddress = address(31, 2) << 2.U
-    val lineAlignedAddress = address(31, 4) << 4.U
+    val halfAlignedAddress = address(address.getWidth - 1, 1) << 1
+    val wordAlignedAddress = address(address.getWidth - 1, 2) << 2
+    val lineAlignedAddress = address(address.getWidth - 1, 4) << 4
     val alignedAddress = MuxUpTo1H(lineAlignedAddress, Seq(
       op.isOneOf(LsuOp.LB, LsuOp.LBU, LsuOp.SB) -> address,
       (op.isOneOf(LsuOp.LH, LsuOp.LHU, LsuOp.SH) && halfAligned) ->
@@ -288,44 +288,32 @@ object LsuUOp {
   }
 }
 
-object ComputeStridedAddrs {
-  // 为当前数据片段中的每个 byte 生成独立的内存地址。
-  // stride 表示相邻元素起始地址之间的字节间距；返回值按 byte 编号排列。
-  def apply(bytesPerSlot: Int,
-            baseAddr: UInt,
-            stride: UInt,
-            elemWidth: UInt): Vec[UInt] = {
-    MuxUpTo1H(VecInit.fill(bytesPerSlot)(0.U(32.W)), Seq(
-      // elemWidth validation is done at decode time.
-      // TODO: pass this as an enum.
-      // 8-bit 元素每个 byte 就是一个元素，因此偏移为 i * stride。
-      (elemWidth === "b000".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + (i.U*stride))(31, 0))),  // 1-byte elements
-      // 16-bit 元素每两个 byte 为一组：i >> 1 是元素编号，i & 1 是元素内 byte 偏移。
-      (elemWidth === "b101".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + ((i >> 1).U*stride))(31, 0) + (i & 1).U)),  // 2-byte elements
-      // 32-bit 元素每四个 byte 为一组：i >> 2 是元素编号，i & 3 是元素内 byte 偏移。
-      (elemWidth === "b110".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + ((i >> 2).U*stride))(31, 0) + (i & 3).U)),  // 4-byte elements
-    ))
+// 软件保证所有有效字节落在本地地址空间。负步长按补码取低位参与模加。
+object ComputeStridedOffsets {
+  def apply(bytesPerSlot: Int, stride: UInt, elemWidth: UInt): Vec[UInt] = {
+    val products = (0 until bytesPerSlot).map(i => (stride * i.U)(stride.getWidth - 1, 0))
+    VecInit.tabulate(bytesPerSlot) { i =>
+      MuxLookup(elemWidth, products(i))(Seq(
+        "b101".U -> (products(i >> 1) + (i & 1).U),
+        "b110".U -> (products(i >> 2) + (i & 3).U)))
+    }
   }
 }
 
-object ComputeIndexedAddrs {
-  // 将 RVV 索引向量展开为每个数据 byte 的绝对地址。
+object ComputeIndexedOffsets {
+  // 将 RVV 索引向量展开为每个数据 byte 相对于 segment 基址的偏移。
   // indexWidth 决定索引元素宽度，sew 决定一个索引对应多少个数据 byte。
   def apply(bytesPerSlot: Int,
-            baseAddr: UInt,
             indices: UInt,
             indexWidth: UInt,
             sew: UInt): Vec[UInt] = {
-    // 统一扩展到 32-bit，便于后续地址相加。
-    val indices8 = UIntToVec(indices, 8).map(x => Cat(0.U(24.W), x))
-    val indices16 = UIntToVec(indices, 16).map(x => Cat(0.U(16.W), x))
-    val indices32 = UIntToVec(indices, 32)
+    val bits = CoralMemoryMap.AddressBits
+    val indices8 = UIntToVec(indices, 8).map(_.pad(bits))
+    val indices16 = UIntToVec(indices, 16).map(_.pad(bits))
+    val indices32 = UIntToVec(indices, 32).map(x => x(bits - 1, 0))
 
     // 将不同宽度的索引拆成元素数组，并复制到对应的 byte lane 位置。
-    val indices_v = MuxUpTo1H(VecInit.fill(bytesPerSlot)(0.U(32.W)), Seq(
+    val indices_v = MuxUpTo1H(VecInit.fill(bytesPerSlot)(0.U(bits.W)), Seq(
       // 8-bit indices.
       (indexWidth === "b000".U) -> VecInit(indices8),
       // 16-bit indices.
@@ -335,17 +323,16 @@ object ComputeIndexedAddrs {
           indices32 ++ indices32 ++ indices32 ++ indices32),
     ))
 
-    MuxUpTo1H(VecInit.fill(bytesPerSlot)(0.U(32.W)), Seq(
+    MuxUpTo1H(VecInit.fill(bytesPerSlot)(0.U(bits.W)), Seq(
       // elemWidth validation is done at decode time.
       // 8-bit data. Each byte has its own offset.
-      (sew === "b000".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + indices_v(i)))),
+      (sew === "b000".U) -> indices_v,
       // 16-bit data. Each 2-byte element has an offset.
       (sew === "b001".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + indices_v(i >> 1) + (i & 1).U))),
+          i => indices_v(i >> 1) + (i & 1).U)),
       // 32-bit data. Each 4-byte element has an offset.
       (sew === "b010".U) -> VecInit((0 until bytesPerSlot).map(
-          i => (baseAddr + indices_v(i >> 2) + (i & 3).U)))
+          i => indices_v(i >> 2) + (i & 3).U))
     ))
   }
 }
@@ -402,16 +389,18 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
   val rd = UInt(5.W)
   val store = Bool()
   val robAge = new RobAge(p)
-  val baseAddr = UInt(32.W)
+  val baseAddr = UInt(CoralMemoryMap.AddressBits.W)
+  // 当前字段基址。仅在接收新指令或写回推进字段时更新。
+  val segmentBaseAddr = UInt(CoralMemoryMap.AddressBits.W)
   // active(i)=1 表示第 i 个 byte 尚待 load 或 store。
   val active = Vec(bytesPerSlot, Bool())
   // addrs/data 与 active 按相同 byte lane 一一对应。
-  val addrs = Vec(bytesPerSlot, UInt(32.W))
+  val addrs = Vec(bytesPerSlot, UInt(CoralMemoryMap.AddressBits.W))
   val data = Vec(bytesPerSlot, UInt(8.W))
   // 结果写回或 RVV store 完成通知尚未交付时保持置位。
   val pendingWriteback = Bool()
-  val elemStride = UInt(32.W)     // Stride between lanes in a vector
-  val segmentStride = UInt(32.W)  // Stride between base addr between segments
+  val elemStride = UInt(CoralMemoryMap.AddressBits.W)
+  val segmentShift = UInt(2.W)   // log2(bytes per segment field)
   // This aligns with "width" in the spec. It controls index width in
   // indexed loads/stores and data width otherwise.
   val elemWidth = UInt(3.W)
@@ -440,7 +429,7 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
 
   def lineAddresses(): Vec[UInt] = {
     // 去掉 line 内 byte offset，得到每个 byte 所属的总线 line 编号。
-    VecInit(addrs.map(x => x(31, elemBits)))
+    VecInit(addrs.map(x => x(CoralMemoryMap.AddressBits - 1, elemBits)))
   }
 
   def elemAddresses(): Vec[UInt] = {
@@ -457,29 +446,16 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
         !pendingVector() &&
         active(i) && (!lastRead.valid || (lastRead.bits =/= lineAddrs(i))))
 
-    MuxCase(MakeInvalid(UInt(32.W)), (0 until bytesPerSlot).map(
+    MuxCase(MakeInvalid(UInt(CoralMemoryMap.AddressBits.W)), (0 until bytesPerSlot).map(
         i => lineActive(i) -> MakeValid(!pendingVector(), addrs(i))))
   }
 
   // 接收 RVV 当前 subvector 的索引、源数据与 mask，并更新 slot 中逐 byte 状态。
   // Indexed 指令只在这里计算实际访存地址，不再回传地址范围给 Tracker。
   def vectorUpdate(rvv2lsu: Rvv2Lsu): LsuSlot = {
-    val result = Wire(new LsuSlot(p, bytesPerSlot))
-    result.op := op
-    result.rd := rd
-    result.store := store
-    result.robAge := robAge
-    result.pendingWriteback := pendingWriteback
-    result.baseAddr := baseAddr
-    result.elemStride := elemStride
-    result.segmentStride := segmentStride
-    result.indexParitions := indexParitions
+    val result = WireDefault(this)
     result.vectorLoop := vectorLoop.nextSubvector()
-    result.elemWidth := elemWidth
-    result.sew := sew
 
-    // 每个 segment 的起始地址可不同；元素内/元素间布局由下面的地址函数处理。
-    val segmentBaseAddr = baseAddr + (segmentStride * vectorLoop.segment.curr)(31, 0)
     val bitsPerSlot = bytesPerSlot * 8
     val indices = MuxUpTo1H(rvv2lsu.idx.bits.data, Seq(
         // 2 of 2
@@ -501,22 +477,19 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
         VecInit(rvv2lsu.mask.bits.asBools),
         VecInit.fill(bytesPerSlot)(false.B))
 
-    val updateAddrs = MuxUpTo1H(addrs, Seq(
-        op.isOneOf(LsuOp.VLOAD_UNIT, LsuOp.VSTORE_UNIT) ->
-            ComputeStridedAddrs(bytesPerSlot, segmentBaseAddr, elemStride, elemWidth),
-        op.isOneOf(LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED) ->
-            ComputeStridedAddrs(bytesPerSlot, segmentBaseAddr, elemStride, elemWidth),
-        op.isOneOf(LsuOp.VLOAD_OINDEXED, LsuOp.VLOAD_UINDEXED,
-                   LsuOp.VSTORE_OINDEXED, LsuOp.VSTORE_UINDEXED) ->
-            ComputeIndexedAddrs(bytesPerSlot, segmentBaseAddr, indices,
-                                elemWidth, sew),
-    ))
+    // 直接使用已寄存的字段基址，各种访存模式共用最后一级地址加法。
+    val indexed = ComputeIndexedOffsets(bytesPerSlot, indices, elemWidth, sew)
+    val strided = ComputeStridedOffsets(bytesPerSlot, elemStride, elemWidth)
 
     result.active := VecInit.tabulate(bytesPerSlot)(
         i => active(i) || newActiveBytes(i))
 
-    result.addrs := VecInit.tabulate(bytesPerSlot)(
-        i => Mux(newActiveBytes(i), updateAddrs(i), addrs(i)))
+    for (i <- 0 until bytesPerSlot) {
+      val offset = Mux(LsuOp.isIndexedVector(op), indexed(i), strided(i))
+      when(newActiveBytes(i)) {
+        result.addrs(i) := segmentBaseAddr + offset
+      }
+    }
 
     result.data := Mux(shouldUpdate && LsuOp.isVector(op) && rvv2lsu.vregfile.valid,
         UIntToVec(rvv2lsu.vregfile.bits.data, 8), data)
@@ -534,25 +507,11 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
     val lineDataVec = UIntToVec(lineData, 8)
     val gatheredData = Gather(elemAddresses(), lineDataVec)
 
-    val result = Wire(new LsuSlot(p, bytesPerSlot))
-    result.op := op
-    result.rd := rd
-    result.store := store
-    result.robAge := robAge
-    result.baseAddr := baseAddr
-    result.addrs := addrs
-    result.pendingWriteback := pendingWriteback
+    val result = WireDefault(this)
     result.active := (0 until bytesPerSlot).map(
         i => active(i) & ~lineActive(i))
     result.data := VecInit((0 until bytesPerSlot).map(
         i => Mux(lineActive(i), gatheredData(i), data(i))))
-    result.elemStride := elemStride
-    result.segmentStride := segmentStride
-    result.elemWidth := elemWidth
-    result.sew := sew
-    result.indexParitions := indexParitions
-    result.vectorLoop := vectorLoop
-
     result
   }
 
@@ -563,17 +522,7 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
 
   // 写回握手完成后推进向量循环；多寄存器向量操作可能需要多次写回。
   def writebackUpdate(): LsuSlot = {
-    val result = Wire(new LsuSlot(p, bytesPerSlot))
-    result.op := op
-    result.store := store
-    result.robAge := robAge
-    result.addrs := addrs
-    result.active := active
-    result.data := data
-    result.elemStride := elemStride
-    result.segmentStride := segmentStride
-    result.elemWidth := elemWidth
-    result.sew := sew
+    val result = WireDefault(this)
 
     val vectorLoopNext = vectorLoop.nextVector()
     val vectorWriteback = vectorLoop.isActive()
@@ -584,32 +533,25 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
     finishedVectorLoop.segment.curr := vectorLoop.segment.max
     finishedVectorLoop.lmul.curr := vectorLoop.lmul.max
 
-    result.indexParitions := indexParitions
     result.vectorLoop := Mux(finished,
                              finishedVectorLoop,
                              vectorLoopNext)
     result.pendingWriteback := !finished
 
-    // TODO(davidgao): absorb baseAddr offset computation into vectorLoop
-    val lmulUpdate = vectorWriteback && vectorLoop.segment.isFull()
-    result.baseAddr := MuxCase(baseAddr, Seq(
-      !lmulUpdate -> baseAddr,
-      // For Unit and strided updates
-      op.isOneOf(LsuOp.VLOAD_UNIT, LsuOp.VSTORE_UNIT) ->
-          (baseAddr + (vectorLoop.segment.max * 16.U) + 16.U),
-      op.isOneOf(LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED) ->
-          MuxUpTo1H(baseAddr + (elemStride * bytesPerSlot.U), Seq(
-            (elemWidth === "b000".U) ->
-                (baseAddr + (elemStride * bytesPerSlot.U)),
-            (elemWidth === "b101".U) ->
-                (baseAddr + (elemStride * (bytesPerSlot/2).U)),
-            (elemWidth === "b110".U) ->
-                (baseAddr + (elemStride * (bytesPerSlot/4).U)),
-          ))
-          // (baseAddr + (vectorLoop.segment.max * elemStride)(31, 0)),
-
-      // Indexed don't have base addr changed.
-    ))
+    // Unit 和 Strided 都按每组元素数推进；Indexed 每组沿用指令基址。
+    val groupStride = MuxLookup(segmentShift, elemStride * bytesPerSlot.U)(Seq(
+        1.U -> (elemStride * (bytesPerSlot / 2).U),
+        2.U -> (elemStride * (bytesPerSlot / 4).U)))
+    val nextBase = baseAddr + Mux(LsuOp.isIndexedVector(op), 0.U,
+        groupStride(CoralMemoryMap.AddressBits - 1, 0))
+    when(vectorWriteback && !finished) {
+      when(vectorLoop.segment.isFull()) {
+        result.baseAddr := nextBase
+        result.segmentBaseAddr := nextBase
+      }.otherwise {
+        result.segmentBaseAddr := segmentBaseAddr + (1.U << segmentShift)
+      }
+    }
     result.rd := result.vectorLoop.rd
 
     result
@@ -628,22 +570,8 @@ class LsuSlot(p: Parameters, bytesPerSlot: Int) extends Bundle {
   // 总线接受写事务后清除已写出的 byte，其余 byte 留给后续 line 处理。
   def storeUpdate(selected: Vec[Bool]): LsuSlot = {
     assert(selected.length == active.length)
-    val result = Wire(new LsuSlot(p, bytesPerSlot))
-    result.op := op
-    result.rd := rd
-    result.store := store
-    result.robAge := robAge
-    result.pendingWriteback := pendingWriteback
+    val result = WireDefault(this)
     result.active := (0 until bytesPerSlot).map(i => active(i) & ~selected(i))
-    result.baseAddr := baseAddr
-    result.addrs := addrs
-    result.data := data
-    result.elemStride := elemStride
-    result.segmentStride := segmentStride
-    result.elemWidth := elemWidth
-    result.sew := sew
-    result.indexParitions := indexParitions
-    result.vectorLoop := vectorLoop
     result
   }
 
@@ -756,14 +684,13 @@ object LsuSlot {
     ))
     result.active := active.asBools
 
-    // 标量操作先标记实际数据 byte；strided 向量在这里生成首个地址片段。
-    result.baseAddr := uop.addr
+    val bits = CoralMemoryMap.AddressBits
+    val base = uop.addr(bits - 1, 0)
+    result.baseAddr := base
+    result.segmentBaseAddr := base
     result.elemWidth := uop.elemWidth.getOrElse(0.U(3.W))
     result.sew := uop.sew.getOrElse(0.U(3.W))
-    result.addrs := Mux(
-        uop.op.isOneOf(LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED),
-        ComputeStridedAddrs(bytesPerSlot, uop.addr, uop.data, uop.elemWidth.getOrElse(0.U(3.W))),
-        VecInit((0 until bytesPerSlot).map(i => uop.addr + i.U)))
+    result.addrs := VecInit.tabulate(bytesPerSlot)(i => base + i.U)
 
     // segment 间距与向量 lane 间距不同：unit-stride 的多 field 操作需按字段数跨步。
     val unitStride = Mux(
@@ -783,11 +710,11 @@ object LsuSlot {
         )),
     )
 
-    result.segmentStride := unitStride
-    result.elemStride := Mux(
-        uop.op.isOneOf(LsuOp.VLOAD_UNIT, LsuOp.VSTORE_UNIT),
-        unitStride + (uop.nfields.getOrElse(3.U) * unitStride),
-        uop.data)
+    // unitStride 为 001/010/100，取高两位即移位量 0/1/2。
+    result.segmentShift := unitStride(2, 1)
+    val unitStep = unitStride * (uop.nfields.getOrElse(0.U) +& 1.U)
+    result.elemStride := Mux(uop.op.isOneOf(LsuOp.VLOAD_UNIT, LsuOp.VSTORE_UNIT),
+        unitStep, uop.data(bits - 1, 0))
 
     result.data(0) := uop.data(7, 0)
     result.data(1) := uop.data(15, 8)
@@ -895,7 +822,7 @@ class LsuV2(p: Parameters) extends Lsu(p) {
     val nextSlot = LsuSlot.fromLsuUOp(io.issue.bits.uop, p, 16)
 
   // 保存上一拍接受的读请求元数据。该实现一次只跟踪当前 slot 的读返回。
-  val readFired = RegInit(MakeInvalid(new LsuRead(32 - nextSlot.elemBits)))
+  val readFired = RegInit(MakeInvalid(new LsuRead(CoralMemoryMap.AddressBits - nextSlot.elemBits)))
   val slot = RegInit(LsuSlot.inactive(p, 16))
 
   // 根据已保存的总线来源，从对应接口取本拍返回的数据。
@@ -934,8 +861,8 @@ class LsuV2(p: Parameters) extends Lsu(p) {
   val targetAddress = loadUpdatedSlot.targetAddress(
       MakeValid(readFired.valid, readFired.bits.lineAddr))
   val targetLine = MakeValid(
-      targetAddress.valid, targetAddress.bits(31, nextSlot.elemBits))
-  val targetLineAddr = targetLine.bits << 4
+      targetAddress.valid, targetAddress.bits(CoralMemoryMap.AddressBits - 1, nextSlot.elemBits))
+  val targetLineAddr = targetLine.bits << nextSlot.elemBits
   // 用 line 起始地址判断目标区域：ITCM、DTCM、本地外设或外部总线。
   val itcm = p.m.filter(_.memType == MemoryRegionType.IMEM)
                 .map(_.contains(targetLineAddr)).reduceOption(_ || _).getOrElse(false.B)
