@@ -2,9 +2,11 @@
 
 更新于 2026-12-19。仓库根目录为 `/home/wjj/2-NPU`，Bazel 工作区为 `coralnpu/`。本次核对基于 Git 提交 `3b57ff940` 及当前未提交的 RTL 和测试修改。仅检出该提交无法复现下述全部改动。
 
-**当前目标是用最新 RTL 在服务器上复跑 28 nm、500 MHz 的整核 DC 综合。** 上一轮报告有两条 setup 路径的 slack 均为 −0.12 ns。对应 RTL 已修改，尚无新报告证明时序收敛。
+**当前 RTL 已在 500 MHz（周期 2.00 ns）下通过 DC 综合时序检查。** 项目负责人已确认这一结果。此前两条 −0.12 ns 的 setup 违例已归入优化历史。最新报告的 WNS、TNS 和工艺角待归档。
 
-| 交接时核对的对象 | 本地实际状态 | 下次综合前的操作 |
+下表记录上次核对时的本地文件状态。复现时以服务器实际通过时序的 RTL 和脚本为准。
+
+| 核对对象 | 本地快照 | 复现时的操作 |
 | --- | --- | --- |
 | `scalar/MemoryIssueUnit.scala` | `tmaOutstanding` 为 4 位，`tmaActive` 仅由计数器产生 | 以当前工作树为准 |
 | `bazel-bin` 中的同名 ZIP | `MemoryIssueUnit.sv` 仍为 3 位 | 重新构建 ZIP |
@@ -126,16 +128,16 @@ link
 
 ## 5. 未解决问题与历史报告
 
-### 5.1 两条待复测的 setup 路径
+### 5.1 500 MHz 时序已通过，以下为历史违例
 
-上轮整核报告的周期为 2.00 ns，setup uncertainty 为 0.25 ns，时钟网络为 ideal。下表是修改前的报告值，单位为 ns。
+优化前的整核报告采用 2.00 ns 周期、0.25 ns setup uncertainty 和理想时钟网络。下表保留当时的路径和延迟，单位为 ns。
 
 | 起点 → 终点 | 到达 | 要求 | Slack | 本轮对应修改 |
 | --- | ---: | ---: | ---: | --- |
 | `lsu/slot_vectorLoop_segment_curr_reg_0_` → `lsu/slot_addrs_6_reg_31_` | 1.85 | 1.73 | −0.12 | 字段基址提前寄存、地址缩至 21 位 |
 | `memoryIssue/queue/holeValid_reg` → `retirement_buffer/slotValid_50_reg` | 1.86 | 1.74 | −0.12 | 移除 `tmaIssue.fire` 到 `tmaActive` 的直接组合反馈 |
 
-第二条路径经 `rangeEnd[14]`（0.73）、`tracker.issue`（0.87）、`tmaActive`（0.89）、`Dispatch.lsuActive`（0.91）、RVV 握手、`jalFault_3`（1.07）和 `mcause[0]`（1.10）进入 ROB。新版本应复查是否出现其他反馈路径。原 LSU 第 31 位终点消失也不能证明 500 MHz 达标。
+第二条路径经 `rangeEnd[14]`（0.73）、`tracker.issue`（0.87）、`tmaActive`（0.89）、`Dispatch.lsuActive`（0.91）、RVV 握手、`jalFault_3`（1.07）和 `mcause[0]`（1.10）进入 ROB。
 
 ### 5.2 综合环境和结果口径
 
@@ -150,7 +152,7 @@ link
 
 ## 6. 下一步计划
 
-1. **固定交付版本**。保存当前工作树差异，重建并核对 4 位 ZIP。确认服务器使用同包 RTL、清单、正确顶层和 SRAM 库，检查 `link` 与 `check_design` 的未解析引用。
-2. **复跑整核 DC**。保持可比的工艺角、库和 2 ns 约束，收集 `*_qor.rpt`、`*_timing_max_path.rpt`、`*_timing_min_path.rpt`、`*_constraint_all_violators.rpt` 和 `*_mapped_area.rpt`。对比 WNS、TNS、违例端点数和面积。
-3. **按新报告决定优化方向**。先检查上述两条旧路径，再看 LSU 步长与行选择、Tracker 地址比较、Dispatch 反馈和 ROB 异常处理。保留 4 路退休与 4 位 TMA 基线，避免多项改动混在一次时序比较中。
+1. **归档 500 MHz 通过版本**。保存服务器实际使用的 RTL、`flist.v`、综合顶层、DC 脚本、时序约束、工艺角和库版本，记录对应的源码提交及工作树差异。核对本地 ZIP 和 `1-RTL` 与该版本的差异。
+2. **记录综合基线**。归档 `*_qor.rpt`、`*_timing_max_path.rpt`、`*_timing_min_path.rpt`、`*_constraint_all_violators.rpt` 和 `*_mapped_area.rpt`，补录 WNS、TNS、关键路径及面积。
+3. **评估面积和功耗**。在相同顶层、约束和库条件下比较后续版本，保留 500 MHz 作为时序回归目标。布局布线后再做时序签核。
 4. **补齐最终版本回归**。复跑 TMA、访存、Scalar 和 RVV 测试。使用 `tests/cocotb/BUILD` 中的 `matrix_tma_dramsim3_gemm_itcm64` 套件复测 K=256 和 K=2048，分别记录正确性、总周期、稳态 PE 利用率和端到端利用率。当前没有最终版本稳态 100% 的实测结论。

@@ -1,6 +1,8 @@
 # Matrix Matmul 波形核对手册
 
-本文用于核对测试：
+> 历史波形记录。下文的旧版 Matrix DMA 测试目标已删除，当前测试入口见 [DTCM 矩阵乘法冒烟测试](matrix_matmul_smoke.md)。
+
+原测试目标如下。
 
 ```text
 //tests/cocotb:matrix_cpu_dma_matmul_mx_m64_n33_k64

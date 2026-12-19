@@ -14,7 +14,7 @@ psum_pre_valid_o: 预先输出倒数第二行的 psum_valid 信号，供外部�
 
 module pe_array #(
     parameter int                                       MAX_ELEM_WIDTH  = 8     ,
-    parameter int                                       PE_ACC_WIDTH    = 32    ,
+    parameter int                                       PE_ACC_WIDTH    = 21    ,
     parameter int                                       TILE_COLS       = 32    ,
     parameter int                                       TILE_ROWS       = 32
 ) (

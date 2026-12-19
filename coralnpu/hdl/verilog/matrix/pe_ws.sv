@@ -4,8 +4,8 @@
     但不同n,k配置下，会出现二缺一的情况，此时传递对应值即可
 */
 module pe_ws #(
-    parameter                               MAX_ELEM_WIDTH    = 16  ,
-    parameter                               PE_ACC_WIDTH      = 48   
+    parameter                               MAX_ELEM_WIDTH    = 8  ,
+    parameter                               PE_ACC_WIDTH      = 21   
 ) (
     input  logic clk                                                ,
     input  logic rst_n                                              ,
@@ -91,15 +91,8 @@ module pe_ws #(
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            weight_o <= '0;
-        end 
-        else begin
-            if (load_weight_ping_i || load_weight_pong_i)
-                weight_o <= weight_i;
-        end
-    end
+    // The next PE samples only on load. Shift through the bank being loaded.
+    assign weight_o = load_weight_pong_i ? weight_pong : weight_ping;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
