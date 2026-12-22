@@ -1,0 +1,535 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIR-WS · DP4 与 DP8 设计笔记</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#1a3147;font:16px/1.85 system-ui,"Microsoft YaHei",sans-serif}main{max-width:1060px;margin:auto;padding:4vw;background:white;border-top:7px solid #11756b}h1,h2,h3{line-height:1.45;color:#132f4a}h1{font-size:clamp(24px,4vw,38px)}h2{margin-top:2.3em;border-top:1px solid #dce4eb;padding-top:1em;font-size:1.4em}a,strong{color:#08695f}blockquote,section{background:#ecf7f4;padding:1em 1.4em;margin:1.6em 0;border-left:4px solid #11756b}blockquote p{margin:0}pre,.scroll{overflow:auto}pre{font:14px/1.55 ui-monospace,monospace;background:#162e45;color:#effaff;padding:18px;border-radius:7px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:9px 12px;border-bottom:1px solid #dde6ee;text-align:left}th{background:#193c58;color:white;white-space:nowrap}tr.even{background:#f4f7fb}nav{display:flex;flex-wrap:wrap;gap:5px 18px;font-size:14px}label{display:inline-block;margin-right:20px}input,select{accent-color:#08756a;vertical-align:middle}select{padding:4px}section h3{margin-top:0}.row{display:grid;gap:2px;margin:3px 0;min-width:660px}.row span{text-align:center;font:13px/2 system-ui;background:#d8e4e7;border-radius:3px}.row .used{background:#08756a;color:white;font-weight:bold}.row .origin{background:#a34b18;color:white;font-weight:bold}#status{font-size:15px;padding-top:12px}small{display:block;color:#445d6c} @media print{body,main{background:white;padding:0;font-size:11pt}h2,h3{break-after:avoid}pre,table,section{break-inside:avoid}nav{display:none}*{print-color-adjust:exact}pre{white-space:pre-wrap}.row{min-width:0}.row span{font-size:8pt}}
+</style><main>
+<h1 id="fir-ws-的分组计算设计dp4-还是-dp8">FIR-WS 的分组计算设计：DP4 还是 DP8？</h1>
+<p><strong>CoralNPU 架构学习笔记 · 2026-12-19</strong><br />
+研究对象为 32×32 有符号 INT8 权重驻留阵列。本文把每列连续 b 行合成一个点积单元，记作 DPb。DP4 和 DP8 都是待验证的方案。现有 RTL 仍按单行流水工作。</p>
+<blockquote>
+<p><strong>先记住一个数字：4 拍。</strong> 权重就绪、每拍输入一行、每组一级流水时，从 DP4 换成 DP8，一个连续输入块只少 4 拍。对于 M=1，整数阵列用时从 8 拍减到 4 拍。对于 M=64，用时从 71 拍减到 67 拍。两者满流水后都能每拍输出一行。选择 b 时，最关键的问题是这 4 拍和节省的寄存器，能否抵消更长的组合路径与更大的广播负载。</p>
+</blockquote><nav><a href="#1-先看两种方案的差别">1. 先看两种方案的差别</a><a href="#2-从一条激活看懂广播">2. 从一条激活看懂广播</a><a href="#3-一拍内怎样做完点积">3. 一拍内怎样做完点积</a><a href="#4-省下的寄存器在哪里">4. 省下的寄存器在哪里</a><a href="#5-什么时候-dp8-真正更快">5. 什么时候 DP8 真正更快</a><a href="#6-折叠布局能帮-dp8-什么">6. 折叠布局能帮 DP8 什么</a><a href="#7-改-rtl-时先检查哪些地方">7. 改 RTL 时先检查哪些地方</a><a href="#8-怎样用实验选出-b">8. 怎样用实验选出 b</a><a href="#9-推荐阅读顺序">9. 推荐阅读顺序</a></nav>
+<h2 id="1-先看两种方案的差别">1. 先看两种方案的差别</h2>
+<p>本节以 K 和 N 各为 32 的一个块为例。M 表示连续送入的激活行数。每个 MAC 计乘法和加法两次操作。以下数字来自结构推导，尚无 DP4、DP8 的综合结果。</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>指标</th>
+<th style="text-align: right;">当前 b=1</th>
+<th style="text-align: right;">b=4</th>
+<th style="text-align: right;">b=8</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>每列的计算组数 G</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr class="even">
+<td>全阵列计算单元数</td>
+<td style="text-align: right;">1024</td>
+<td style="text-align: right;">256</td>
+<td style="text-align: right;">128</td>
+</tr>
+<tr class="odd">
+<td>全阵列 INT8 乘法器数</td>
+<td style="text-align: right;">1024</td>
+<td style="text-align: right;">1024</td>
+<td style="text-align: right;">1024</td>
+</tr>
+<tr class="even">
+<td>单个激活在组内驱动的乘法器数</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr class="odd">
+<td>单组求和输入</td>
+<td style="text-align: right;">1 个积 + PSUM</td>
+<td style="text-align: right;">4 个积 + PSUM</td>
+<td style="text-align: right;">8 个积 + PSUM</td>
+</tr>
+<tr class="even">
+<td>整数阵列延迟（拍）</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr class="odd">
+<td>理论寄存器位数</td>
+<td style="text-align: right;">49,152</td>
+<td style="text-align: right;">24,576</td>
+<td style="text-align: right;">20,480</td>
+</tr>
+<tr class="even">
+<td>500 MHz 峰值（TOPS）</td>
+<td style="text-align: right;">1.024</td>
+<td style="text-align: right;">1.024</td>
+<td style="text-align: right;">1.024</td>
+</tr>
+<tr class="odd">
+<td>1 GHz 峰值（TOPS）</td>
+<td style="text-align: right;">2.048</td>
+<td style="text-align: right;">2.048</td>
+<td style="text-align: right;">2.048</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>为什么先看 DP4？</strong> 它把寄存器预算减半，同时保持较小的广播范围，适合作为第一个实现。<strong>为什么仍要做 DP8？</strong> 对比 DP4，它再省 4,096 位寄存器，整数流水线再缩短一半。在 500 MHz 的目标下尤其值得实测。两个频率对应的峰值都要求时序收敛、满负荷供数且启动间隔为一拍。</p>
+<h2 id="2-从一条激活看懂广播">2. 从一条激活看懂广播</h2>
+<p>FIR-WS 是本项目的数据流名称。权重从左侧装入，每向右传播一列就循环上移一行。激活从顶部进入，每向下走一行就循环左移一列。部分和 PSUM 始终垂直向下。</p>
+<p>用 r 表示逻辑行，c 表示输出列。以下 B[k,c] 使用数学下标，实际 B 寄存器按输出列存储 K 向量。满块装载后，位置 (r,c) 的两个操作数共享同一个 K 下标。</p>
+<pre class="text"><code>k = (r + c) mod 32
+PE[r,c] 计算 A[m,k] × B[k,c]
+</code></pre>
+<p>将 r 写成 g×b+j。g 是组号，j 是组内行号。组 g 的列 c 在同一拍计算</p>
+<pre class="text"><code>k(j)   = (g×b + j + c) mod 32      j = 0 … b−1
+Pout   = Pin + Σ A[m,k(j)] × B[k(j),c]
+</code></pre>
+<p>这里有两个容易混淆的观察方向。</p>
+<ul>
+<li><strong>盯住一个 DP4。</strong> 第 0 组的 C1 依次需要 A1、A2、A3、A4 四个不同元素，分别乘以 B[1,1] 到 B[4,1]。</li>
+<li><strong>盯住一个激活 A1。</strong> 同一份 A1 同时进入四个不同 DP4 的各一路乘法器。位置由 c = (1 − g×b − j) mod 32 确定。</li>
+</ul>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">第 0 组的组内行 j</th>
+<th style="text-align: right;">A1 去往的列</th>
+<th>参与的乘法</th>
+<th>部分和归属</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td>A1 × B[1,1]</td>
+<td>C1</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>A1 × B[1,0]</td>
+<td>C0</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">31</td>
+<td>A1 × B[1,31]</td>
+<td>C31</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">30</td>
+<td>A1 × B[1,30]</td>
+<td>C30</td>
+</tr>
+</tbody>
+</table></div>
+<p>DP8 延续同一规律，A1 还会送往 C29、C28、C27、C26。固定 b 时可以用静态连线实现这些索引。进入下一组时，激活向量相对当前组循环左移 b 个位置，有效位做同样的变换。</p>
+<p><strong>为什么激活和部分和要一起改？</strong> 若激活一次广播四行，PSUM 却仍逐行寄存，第二行收到上一拍的 PSUM 时，广播总线可能已经换成下一行 A。分组方案把同一行 A 的 b 个乘积在组内归约，然后让激活、PSUM、有效位和计算 Bank 选择一起推进。</p>
+<section>
+<h3>动手试一试 · 同一份激活去往哪些列？</h3>
+<label>广播粒度 <select id="b"><option>2</option><option>4</option><option selected>8</option><option>16</option></select></label>
+<label>激活 <input id="a" type="range" min="0" max="31" value="3"><output id="an"></output></label>
+<label>组号 <select id="g"></select></label>
+<p>每个格子标出逻辑列号。橙色表示组内第 0 行的负载，绿色表示其余负载。试着把 A3 拖到 A7，观察二维折叠后的位置变化。</p>
+<div class="scroll" id="maps"></div>
+<div id="status" aria-live="polite"></div>
+<small>距离以等间距计算单元的中心间距为单位，取选中负载之间的最大曼哈顿距离。模型不含源寄存器、实际引脚和绕线。</small>
+</section>
+<script>
+const el=id=>document.getElementById(id);
+const range=n=>Array.from({length:n},(_,i)=>i);
+function layout(b,a,g){
+  const cols=range(b).map(j=>(a-g*b-j+32)%32);
+  const maps=[['常规排列',range(32),32],['一维交错',range(32).map(i=>i%2?31-(i-1)/2:i/2),32],
+              ['二维折叠',range(32).map(i=>i<16?i:47-i),16]];
+  return {cols,maps:maps.map(([name,order,w])=>{
+    const pts=cols.map(c=>order.indexOf(c)).map(i=>[i%w,Math.floor(i/w)]);
+    const dist=Math.max(...pts.flatMap(([x,y])=>pts.map(([u,v])=>Math.abs(x-u)+Math.abs(y-v))));
+    return {name,order,w,dist};
+  })};
+}
+function draw(){
+ const b=+el('b').value,a=+el('a').value,g=+el('g').value;
+ el('an').textContent='A'+a;
+ const {cols,maps}=layout(b,a,g);
+ el('maps').innerHTML=maps.map(({name,order,w,dist})=>
+   '<b>'+name+' · 最大距离 '+dist+'</b>'+
+   range(32/w).map(r=>'<div class="row" style="grid-template-columns:repeat('+w+',1fr)">'+order.slice(r*w,r*w+w).map(c=>
+   '<span class="'+(cols[0]===c?'origin':cols.includes(c)?'used':'')+'">'+c+'</span>').join('')+'</div>').join('')).join('');
+ el('status').textContent='A'+a+' 在第 '+g+' 组按组内行号依次送往 C'+cols.join('、C')+'。全阵列共 '+32/b+' 组，每组一级时共 '+32/b+' 拍。';
+}
+function resetGroups(){
+ el('g').innerHTML=range(32/+el('b').value).map(i=>'<option>'+i+'</option>').join('');draw();
+}
+el('b').onchange=resetGroups;el('a').oninput=draw;el('g').onchange=draw;resetGroups();
+</script>
+<h2 id="3-一拍内怎样做完点积">3. 一拍内怎样做完点积</h2>
+<p>以 DP8 为例，最直接的硬件功能是八个有符号乘积加一个输入部分和。下图是设计目标，最终门级结构需要检查综合网表。</p>
+<pre class="text"><code> A0×B0    A1×B1     …     A7×B7       21-bit Pin
+   │        │               │              │
+   └────────┴───────────────┴──────────────┘
+                       │
+             多操作数压缩树（CSA）
+                  │          │
+                 Sum       Carry
+                  └────┬─────┘
+                 最终加法器（CPA）
+                       │
+                 21-bit Pout 寄存器
+</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>实现路径</th>
+<th>中间表示</th>
+<th>重点检查</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>行为级点积</td>
+<td>直接描述乘积之和与 Pin</td>
+<td>DC 能否自动合并乘加、平衡树高</td>
+</tr>
+<tr class="even">
+<td>显式 CSA 树</td>
+<td>先得到完整乘积，再与 Pin 一起压缩</td>
+<td>完整乘积是否已经经历一次进位传播</td>
+</tr>
+<tr class="odd">
+<td>深度融合点积</td>
+<td>将所有乘法部分积、符号修正位和 Pin 一起压缩</td>
+<td>Booth 编码、列对齐、最高位进位及布线</td>
+</tr>
+<tr class="even">
+<td>跨组 Carry-Save</td>
+<td>组间保存 Sum 和 Carry，列底部完成最终加法</td>
+<td>PSUM 寄存器和连线可能接近翻倍</td>
+</tr>
+</tbody>
+</table></div>
+<p>CSA 把三个操作数压成两个，满足 X+Y+Z = Sum + (Carry &lt;&lt; 1)。同一级内各位可并行处理。最后用 CPA 传播进位并输出普通二进制数。若 RTL 已把 Carry 左移对齐，下一层不能再左移一次。</p>
+<p>Radix-4 Booth 下，四路和八路 INT8 乘法分别产生约 16 和 32 行主要部分积。实际压缩树层数还取决于各位列高、符号修正、Pin 的接入位置和标准单元库。<strong>乘法路数翻倍，既不能据此推断延迟翻倍，也不能保证只多一级压缩。</strong></p>
+<h3 id="位宽自检">位宽自检</h3>
+<p>INT8 补码的最大正乘积是 (−128)×(−128) = 16,384。这个边界比 127×127 更容易暴露溢出。</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">累加项数</th>
+<th style="text-align: right;">最大正和</th>
+<th style="text-align: right;">至少需要的有符号位宽</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">65,536</td>
+<td style="text-align: right;">18</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">131,072</td>
+<td style="text-align: right;">19</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">524,288</td>
+<td style="text-align: right;">21</td>
+</tr>
+</tbody>
+</table></div>
+<p>DP8 的本地和能用 19 位表示，跨组 PSUM 仍需 21 位，因为每列最终要累加 32 项。上界假设 Pin 是同一块内前面各组的部分和，首组从零开始。历史 C 由阵列尾部另行处理。验证时要明确乘法、符号扩展和求和的表达式宽度。</p>
+<h2 id="4-省下的寄存器在哪里">4. 省下的寄存器在哪里</h2>
+<p>按全阵列 1,024 个逻辑 PE 计，Ping 和 Pong 各存 8 位权重。每组每列为激活、PSUM 及三个控制位各计一份。原有独立 weight_o 寄存器已移除。</p>
+<pre class="text"><code>权重位数        = 32 × 32 × 16                  = 16,384
+分组流水位数    = 32 × (32/b) × (8 + 21 + 3)   = 32,768/b
+总位数估算      = 16,384 + 32,768/b
+</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">b</th>
+<th style="text-align: right;">权重</th>
+<th style="text-align: right;">激活</th>
+<th style="text-align: right;">PSUM</th>
+<th style="text-align: right;">控制</th>
+<th style="text-align: right;">合计</th>
+<th style="text-align: right;">比 b=1 减少</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">8,192</td>
+<td style="text-align: right;">21,504</td>
+<td style="text-align: right;">3,072</td>
+<td style="text-align: right;">49,152</td>
+<td style="text-align: right;">0%</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">4,096</td>
+<td style="text-align: right;">10,752</td>
+<td style="text-align: right;">1,536</td>
+<td style="text-align: right;">32,768</td>
+<td style="text-align: right;">33.33%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">2,048</td>
+<td style="text-align: right;">5,376</td>
+<td style="text-align: right;">768</td>
+<td style="text-align: right;">24,576</td>
+<td style="text-align: right;">50.00%</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">1,024</td>
+<td style="text-align: right;">2,688</td>
+<td style="text-align: right;">384</td>
+<td style="text-align: right;">20,480</td>
+<td style="text-align: right;">58.33%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16,384</td>
+<td style="text-align: right;">512</td>
+<td style="text-align: right;">1,344</td>
+<td style="text-align: right;">192</td>
+<td style="text-align: right;">18,432</td>
+<td style="text-align: right;">62.50%</td>
+</tr>
+</tbody>
+</table></div>
+<p>从 DP4 到 DP8，多省的 4,096 位由 1,024 位激活、2,688 位 PSUM 和 384 位控制组成，相对 DP4 总数下降 16.67%。这张表按每组一层寄存器计数，包含可能被优化掉的末级转发寄存器，没有计算组内加拍、驱动复制和控制器状态。面积与功耗不能直接按此比例折算。</p>
+<h2 id="5-什么时候-dp8-真正更快">5. 什么时候 DP8 真正更快</h2>
+<p>设每组有 s 级流水且可每拍接收新数据，则整数阵列延迟 L = (32/b) × s。把输入首行被第一级采样的时钟沿记为第 1 拍，首行在第 L 拍的时钟沿后有效。连续输入 M 行，最后一行在第 M+L−1 拍输出。</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">M</th>
+<th style="text-align: right;">b=1 拍数</th>
+<th style="text-align: right;">DP4 单级拍数</th>
+<th style="text-align: right;">DP8 单级拍数</th>
+<th style="text-align: right;">DP8 同频用时降幅（相对 DP4）</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">50.00%</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">35</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">36.36%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">26.67%</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">47</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">17.39%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">63</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">35</td>
+<td style="text-align: right;">10.26%</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">95</td>
+<td style="text-align: right;">71</td>
+<td style="text-align: right;">67</td>
+<td style="text-align: right;">5.63%</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="从拍数换算成时间">从拍数换算成时间</h3>
+<p>在相同的单块假设下，DP8 用时更短的条件是</p>
+<pre class="text"><code>(M + 3) / f8 &lt; (M + 7) / f4
+因此 f8 / f4 &gt; (M + 3) / (M + 7)
+</code></pre>
+<p>例如 DP4 跑 1 GHz，DP8 只能跑 900 MHz。</p>
+<ul>
+<li><strong>M=8</strong> 时，DP4 用 15 ns，DP8 约 12.22 ns。DP8 仍更快。</li>
+<li><strong>M=64</strong> 时，DP4 用 71 ns，DP8 约 74.44 ns。此时 DP8 需要超过约 943.66 MHz 才能领先。</li>
+</ul>
+<p>这说明大 M 更看重频率和持续供数。若系统统一运行在 500 MHz 且两者均能收敛，可以直接在 500 MHz 对比实际功耗及总周期。</p>
+<h3 id="从整数阵列扩展到整核">从整数阵列扩展到整核</h3>
+<ul>
+<li>权重沿列装载，满块仍需 32 个有效装载拍。分组缩短的是纵向计算延迟。</li>
+<li>阵列尾部还有四级 MXINT8 融合累加，另有读寄存器、启动等待和写回。若 DP4 与 DP8 都固定增加相同的尾部延迟，节省的绝对拍数不变，相对降幅变小。</li>
+<li>连续块可以重叠填充和排空。不能把 4 拍乘以块数直接当作 GEMM 的总节省量。</li>
+<li>N、K 不满 32 时，满块利用率公式需要乘有效运算比例。对单块、无停顿、固定经过全部组的简化模型，利用率为 M×N×K ÷ [1024×(M+L−1)]，这里 N、K 均指块内有效尺寸。</li>
+<li><strong>DP8 每组插两级流水</strong>时，L 回到 8。若启动间隔仍为一拍，峰值吞吐不变。要重新核算中间寄存器和旁路对齐的成本，不能再沿用 20,480 位的预算。</li>
+</ul>
+<h2 id="6-折叠布局能帮-dp8-什么">6. 折叠布局能帮 DP8 什么</h2>
+<p>看第 0 组的 A3。它广播给 C3、C2、C1、C0、C31、C30、C29、C28。常规排列会把这些负载分在左右两端。把 32 个逻辑列沿中点折成两排，标星位置就会围成一个 2×4 区域。</p>
+<pre class="text"><code>物理横坐标   0    1    2    3    4    5   …   14   15
+上排        0*   1*   2*   3*   4    5   …   14   15
+下排       31*  30*  29*  28*  27   26   …   17   16
+</code></pre>
+<p>对比 A7，它驱动 C7 到 C0，这八个负载仍在上排连成一行。2×4 是一个有利的例子，并非每个激活都能形成同样的形状。</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>组内布局</th>
+<th style="text-align: right;">DP4 最坏距离</th>
+<th style="text-align: right;">DP8 最坏距离</th>
+<th style="text-align: right;">同向逐组堆叠时 PSUM 的纵向间距</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>常规 1×32</td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr class="even">
+<td>一维交错 0,31,1,30,…,15,16</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr class="odd">
+<td>二维折叠 2×16</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">2</td>
+</tr>
+</tbody>
+</table></div>
+<p>距离按组内同一激活负载之间最大的曼哈顿距离计算，假设单元为等间距方格。未计入源寄存器、下一组寄存器和引脚位置。DP8 的单元尺寸可能大于 DP4，表中间距不能直接当作微米比较。</p>
+<p><strong>折叠改变负载的位置，扇出仍为 8。</strong> 二维折叠也可能拉长 21 位 PSUM、组间激活和权重连线。建议先做自由布局，再检查激活到压缩树、PSUM 到压缩树、权重转发三类路径的单元延迟与连线延迟。若最差路径主要耗在压缩树内部，应优先优化算术结构。</p>
+<h2 id="7-改-rtl-时先检查哪些地方">7. 改 RTL 时先检查哪些地方</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>位置</th>
+<th>当前作用</th>
+<th>分组改造要点</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><a href="../coralnpu/hdl/verilog/matrix/pe_ws.sv">pe_ws.sv</a></td>
+<td>Ping/Pong 权重驻留，按装载 Bank 转发</td>
+<td>保留每个乘法器独立的权重。计算 Bank 和转发 Bank 分开控制</td>
+</tr>
+<tr class="even">
+<td><a href="../coralnpu/hdl/verilog/matrix/pe_array.sv">pe_array.sv</a></td>
+<td>对角激活、权重循环、纵向 PSUM</td>
+<td>将组内广播与组间移位分开。组内每个乘法通道都要带正确的 K 掩码</td>
+</tr>
+<tr class="odd">
+<td><a href="../coralnpu/hdl/verilog/matrix/pe_ctrl.sv">pe_ctrl.sv</a></td>
+<td>权重预取、读 C、Scale 预取、写回元数据</td>
+<td>区分逻辑行数、组数和计算延迟。重新核对 valid、地址、Bank 及元数据</td>
+</tr>
+<tr class="even">
+<td><a href="../coralnpu/hdl/verilog/matrix/accumulaters.sv">accumulaters.sv</a></td>
+<td>四级融合累加与定制 32 位 C 写回</td>
+<td>保持每列 INT21 点积接口，验证 Scale、历史 C 和 PSUM 的同拍关系</td>
+</tr>
+</tbody>
+</table></div>
+<p>建议单独定义三个参数。以下是设计草案，未写入 RTL。</p>
+<pre class="systemverilog"><code>parameter int GROUP_SIZE   = 4;
+parameter int GROUP_STAGES = 1;
+localparam int GROUP_ROWS  = TILE_ROWS / GROUP_SIZE;
+localparam int ARRAY_LATENCY = GROUP_ROWS * GROUP_STAGES;
+</code></pre>
+<p>首版可限制 GROUP_SIZE 是 32 的正因数。<strong>不能全局替换 TILE_ROWS。</strong> 权重容量、K 掩码、数据总线宽度以及 21 位 PSUM 公式仍然依赖 32 个逻辑行。只有与流水深度相关的计数和抽头才改用 ARRAY_LATENCY。</p>
+<h3 id="需要逐拍检查的控制信号">需要逐拍检查的控制信号</h3>
+<ol>
+<li><strong>输入请求与返回。</strong> 当前控制器用 rs1_read_valid_o 标记首行读请求，SRAM 下一拍返回数据。若以激活进入阵列为时间原点，需先扣除这一拍偏移。</li>
+<li><strong>提前两拍。</strong> 当前 output_meta_pop 取自 output_block_head_shift[TILE_ROWS-2]。它有自己的首行移位链；仅修改阵列的 psum_pre2_valid_o 无法同步更新元数据。应分别核对两者的时间原点。</li>
+<li><strong>提前一拍。</strong> psum_pre_valid 用来读取历史 C，同时参与 stream_bank_release。需确认最后一行仍在使用权重时，后续装载不会覆盖它。验证时同时观察读请求、实际写入和最后一次乘法采样。</li>
+<li><strong>结果与写回。</strong> 检查 psum_valid 与 Scale、历史 C 对齐，再检查四级累加后的 WRITEBACK_META_POP_INDEX、目的寄存器及 N 分块编号。小 M 还需验证下一块读取 C 时上一块是否已经写完。</li>
+<li><strong>扩展到 b=16。</strong> 单级组只有两级整数流水，原来的倒数第三级抽头会越界。提前两拍事件应从输入或独立控制链产生，并检查复位与气泡。</li>
+</ol>
+<h2 id="8-怎样用实验选出-b">8. 怎样用实验选出 b</h2>
+<p>先固定 28 nm 库、PVT、时钟约束比例、相同的输入输出负载及活动率。500 MHz 和 1 GHz 分开比较。每个频点下先比较相同 RTL 风格的 b=1、2、4、8，再对候选方案引入显式 CSA 或融合部分积，最后做折叠布局实验。这样每次都能解释收益来自哪里。</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>要回答的问题</th>
+<th>建议实验</th>
+<th>判断依据</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>各分组结果是否相同</td>
+<td>对同一组 A、B 做独立软件点积，按有效输出顺序比对</td>
+<td>所有有效列逐元素一致，结果没有丢失或重复</td>
+</tr>
+<tr class="even">
+<td>哪个频点可用</td>
+<td>DC 同约束综合，再做布线后 STA</td>
+<td>Setup/Hold、WNS、TNS、违例端点和未约束路径</td>
+</tr>
+<tr class="odd">
+<td>寄存器节省是否变成面积收益</td>
+<td>比较 FF、组合逻辑、Buffer 和总面积</td>
+<td>同一频率下的总面积及面积效率</td>
+</tr>
+<tr class="even">
+<td>是否更省电</td>
+<td>同一 GEMM 数据、同一分析边界生成活动率</td>
+<td>分别记录稳态功耗和完成相同工作量的总能量</td>
+</tr>
+<tr class="odd">
+<td>折叠是否值得</td>
+<td>自由布局与折叠布局使用相同约束</td>
+<td>最坏广播延迟、PSUM 延迟、拥塞、线长及总功耗</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>先跑的边界用例</strong>包括全 −128、正负交替、K=1/7/8/9/31/32、N=1/31/32/33、M=1/3/64、同拍切换计算 Bank、装载间断、连续两块写同一 C。K=64 应验证两个 32 项点积及其各自 Scale 的累加结果。随机用例外，额外用单个非零 A 元素依次扫过 32 个位置，最容易定位循环移位接错一列的问题。</p>
+<p><strong>比较口径</strong>分两层。整数阵列统计 pe_array；MXINT8 算术通路还应计入 accumulaters。峰值算力按 2×1024×频率计算。实测能效按有效操作数 2MNK 除以同一窗口内的总能量计算。不要把峰值算力与包含长时间空闲的平均功耗相除。</p>
+<h3 id="最终选择">最终选择</h3>
+<ul>
+<li>两个方案都满足 500 MHz 时，优先比较相同任务的总能量、周期和面积。</li>
+<li>只有 DP4 满足 1 GHz 时，先定位 DP8 的主要瓶颈，再决定优化广播、压缩树或增加一级流水。</li>
+<li>若大矩阵已经连续满流水，DP8 的主要价值取决于实际面积与能耗。若重点是小 M，优先看从发射到结果可用的实测时间。</li>
+</ul>
+<h2 id="9-推荐阅读顺序">9. 推荐阅读顺序</h2>
+<ol>
+<li><a href="https://arxiv.org/pdf/2005.08098#page=2">Systolic Tensor Array，图 2 与实验部分</a> 讨论 Tensor PE、DP4 与寄存器共享。阅读时留意其数据流与本项目对角广播的区别。</li>
+<li><a href="https://www.ecs.umass.edu/ece/koren/research/WK-ASAP-2016.pdf">Energy Efficient Deeply Fused Dot-Product Multiplication Architecture，图 5–7</a> 展示不同乘法器的部分积如何重排和压缩。迁移到有符号 INT8 时需核对符号修正。</li>
+<li><a href="https://iris.polito.it/retrieve/handle/11583/2977769/633077">A Reconfigurable Multiplier/Dot-Product Unit for Precision-Scalable Deep Learning Applications，图 2–3</a> 可用于学习有符号 Booth、4:2 压缩和前缀加法器。</li>
+<li><a href="https://arxiv.org/pdf/2510.10623#page=5">ADiP，图 3</a> 可用于比较对角激活传播和列共享算术单元。其尾部整数重组与本项目的 MXINT8 跨块累加承担不同功能。</li>
+</ol>
+</main></html>
