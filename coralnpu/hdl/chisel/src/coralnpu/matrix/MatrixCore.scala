@@ -70,7 +70,8 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
   Seq(
     "MatrixDmaLoad.sv", "fifo.sv",
     "ABMatrixReg.sv", "ABScaleReg.sv", "CMatrixReg.sv",
-    "pe_ctrl.sv", "matmul_tiling.sv", "pe_array.sv", "pe_ws.sv",
+    "pe_ctrl.sv", "matmul_tiling.sv", "pe_array.sv", "pe_group.sv", "pe_dot.sv",
+    "booth_encoder.sv", "booth_ppg.sv", "csa_tree.sv",
     "FPPA.sv", "accumulaters.sv", "fp32_add.sv", "DW01_add.sv"
   ).foreach(name => addResource(s"hdl/verilog/matrix/$name"))
   Seq("Matrix_Reg_64_16B.v", "Matrix_Reg_64_16B_sim.sv",

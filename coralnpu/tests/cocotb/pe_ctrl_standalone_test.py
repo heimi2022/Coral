@@ -33,24 +33,27 @@ def custom_c_bits(value):
     return (exponent << 24) | (sign << 23) | fraction
 
 
-async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=False,
-                        m_override=None):
-    """Isolate K/N block accumulation using the system regression data."""
-    m, n, k = m_override or 64, n_override or 3, 64
-    a = [[0] * k for _ in range(m)]
-    b = [[0] * k for _ in range(n)]
-    for row in range(m):
-        for group in range(2):
-            for lane in range(4):
-                a[row][32 * group + lane] = (-1 if (row + lane + group) & 1 else 1) * (
-                    8 + row + lane + group * 2
-                )
-    for col in range(n):
-        for group in range(2):
-            for lane in range(4):
-                b[col][32 * group + lane] = (-1 if (col + group) & 1 else 1) * (
-                    5 + col * 2 + lane * 2 + group
-                )
+async def run_two_k_blocks(dut, check_c_bank_conflicts, n=3, debug=False, m=64, k=64):
+    """Check two K blocks, including an optional partially valid second block."""
+    if k < 64:
+        # K 尾块未使用的字节故意填入非零值，覆盖组内掩码和跨组循环移位。
+        a = [[(row * 3 + i * 7) % 23 - 11 for i in range(64)] for row in range(m)]
+        b = [[(col * 5 + i * 3) % 17 - 8 for i in range(64)] for col in range(n)]
+    else:
+        a = [[0] * k for _ in range(m)]
+        b = [[0] * k for _ in range(n)]
+        for row in range(m):
+            for group in range(2):
+                for lane in range(4):
+                    a[row][32 * group + lane] = (-1 if (row + lane + group) & 1 else 1) * (
+                        8 + row + lane + group * 2
+                    )
+        for col in range(n):
+            for group in range(2):
+                for lane in range(4):
+                    b[col][32 * group + lane] = (-1 if (col + group) & 1 else 1) * (
+                        5 + col * 2 + lane * 2 + group
+                    )
     a_scale = [[126 + (row + group) % 3 for row in range(m)] for group in range(2)]
     b_scale = [[126 + (col + 2 * group) % 3 for col in range(n)] for group in range(2)]
 
@@ -98,8 +101,15 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
 
     async def memory_model():
         nonlocal c_zero_n, pending
+        # 默认 32 行，每 4 行一级，检查阵列输出及提前一拍、两拍的有效信号。
+        valid_pipe = [False] * 8
         while True:
             await FallingEdge(dut.clk)
+
+            assert value(dut.psum_pre2_valid) == valid_pipe[-6]
+            assert value(dut.psum_pre_valid) == valid_pipe[-7]
+            assert value(dut.psum_valid) == valid_pipe[-8]
+            valid_pipe = valid_pipe[1:] + [pending["a"] is not None]
 
             # Synchronous SRAM response captured on the previous rising edge.
             req = pending
@@ -237,7 +247,7 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
     for row in range(m):
         for col in range(n):
             for group in range(2):
-                dot = sum(a[row][idx] * b[col][idx] for idx in range(group * 32, group * 32 + 32))
+                dot = sum(a[row][idx] * b[col][idx] for idx in range(group * 32, min(k, group * 32 + 32)))
                 expected[row][col] += math.ldexp(
                     dot, a_scale[group][row] + b_scale[group][col] - 254 - 12
                 )
@@ -277,25 +287,30 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
 
 @cocotb.test()
 async def pe_ctrl_m64_n3_k64_ideal_c(dut):
-    await run_m64_n3_k64(dut, check_c_bank_conflicts=False)
+    await run_two_k_blocks(dut, check_c_bank_conflicts=False)
 
 
 @cocotb.test()
 async def pe_ctrl_m64_n3_k64_c_bank_conflict_free(dut):
-    await run_m64_n3_k64(dut, check_c_bank_conflicts=True)
+    await run_two_k_blocks(dut, check_c_bank_conflicts=True)
 
 
 @cocotb.test()
 async def pe_ctrl_m1_n1_k64_c_dependency(dut):
     """Require K1 to read the K0 partial sum even with one-row weights/activations."""
-    await run_m64_n3_k64(
-        dut, check_c_bank_conflicts=True, m_override=1, n_override=1
+    await run_two_k_blocks(
+        dut, check_c_bank_conflicts=True, m=1, n=1
     )
 
 
 @cocotb.test()
 async def pe_ctrl_m64_n33_k64_debug(dut):
-    await run_m64_n3_k64(dut, check_c_bank_conflicts=False, n_override=33, debug=True)
+    await run_two_k_blocks(dut, check_c_bank_conflicts=False, n=33, debug=True)
+
+
+@cocotb.test()
+async def pe_ctrl_m5_n33_k37_tail(dut):
+    await run_two_k_blocks(dut, check_c_bank_conflicts=True, m=5, n=33, k=37)
 
 
 async def run_stream_weight_prefetch(dut, n, launch_rows, expect_bank_wait=False,
@@ -490,7 +505,8 @@ async def pe_ctrl_stream_weight_prefetch_weight_wait(dut):
 
 @cocotb.test()
 async def pe_ctrl_stream_weight_prefetch_bank_wait(dut):
-    await run_stream_weight_prefetch(dut, n=1, launch_rows=[8, 8], expect_bank_wait=True)
+    # 阵列缩短到 8 拍，在第二条命令首行就请求第三次预取，确保两个 bank 仍被占用。
+    await run_stream_weight_prefetch(dut, n=1, launch_rows=[8, 0], expect_bank_wait=True)
 
 
 @cocotb.test()

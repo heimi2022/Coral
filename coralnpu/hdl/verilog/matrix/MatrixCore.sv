@@ -81,6 +81,7 @@ module MatrixCore #(
     localparam int PE_ACC_WIDTH  = 32;
     localparam int PE_TILE_COLS  = 32;
     localparam int PE_TILE_ROWS  = 32;
+    localparam int PE_DP_SIZE    = 4;
     localparam int PE_ACT_INPUT_W = PE_TILE_COLS * PE_MAX_ELEM_WIDTH;
     localparam int PE_WEIGHT_INPUT_W = PE_TILE_ROWS * PE_MAX_ELEM_WIDTH;
     localparam int PE_ACC_ROW_W  = PE_TILE_COLS * PE_ACC_WIDTH;
@@ -270,7 +271,7 @@ module MatrixCore #(
     assign done_rob_age_o = dma_done_valid_w ? dma_done_rob_age_w :
                     pe_done_valid_w ? pe_done_rob_age_w : zero_rob_age_q;
 
-    // 当前 pe_ctrl 实现的是普通 32-bit 累加，不产生饱和事件。
+    // 阵列输出整数部分和，累加器写回 32 位定制 C 格式，当前不产生饱和事件。
     assign xmsat_set_valid_o = 1'b0;
     assign xmsat_set_bits_o = 1'b0;
 
@@ -419,7 +420,8 @@ module MatrixCore #(
         .MAX_ELEM_WIDTH ( PE_MAX_ELEM_WIDTH ),
         .ACC_WIDTH      ( PE_ACC_WIDTH      ),
         .TILE_COLS      ( PE_TILE_COLS      ),
-        .TILE_ROWS      ( PE_TILE_ROWS      )
+        .TILE_ROWS      ( PE_TILE_ROWS      ),
+        .DP_SIZE        ( PE_DP_SIZE        )
     ) u_pe_ctrl (
         .clk                    ( clk                           ),
         .rst_n                  ( rst_n                         ),

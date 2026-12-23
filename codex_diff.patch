@@ -1,0 +1,336 @@
+diff --git a/coralnpu/hdl/chisel/src/coralnpu/matrix/MatrixCore.scala b/coralnpu/hdl/chisel/src/coralnpu/matrix/MatrixCore.scala
+index b2bcb86dc..9a8b2be38 100644
+--- a/coralnpu/hdl/chisel/src/coralnpu/matrix/MatrixCore.scala
++++ b/coralnpu/hdl/chisel/src/coralnpu/matrix/MatrixCore.scala
+@@ -70,7 +70,8 @@ class MatrixCoreBlackBox(p: Parameters) extends BlackBox(Map(
+   Seq(
+     "MatrixDmaLoad.sv", "fifo.sv",
+     "ABMatrixReg.sv", "ABScaleReg.sv", "CMatrixReg.sv",
+-    "pe_ctrl.sv", "matmul_tiling.sv", "pe_array.sv", "pe_ws.sv",
++    "pe_ctrl.sv", "matmul_tiling.sv", "pe_array.sv", "pe_group.sv", "pe_dot.sv",
++    "booth_encoder.sv", "booth_ppg.sv", "csa_tree.sv",
+     "FPPA.sv", "accumulaters.sv", "fp32_add.sv", "DW01_add.sv"
+   ).foreach(name => addResource(s"hdl/verilog/matrix/$name"))
+   Seq("Matrix_Reg_64_16B.v", "Matrix_Reg_64_16B_sim.sv",
+diff --git a/coralnpu/hdl/verilog/matrix/BUILD b/coralnpu/hdl/verilog/matrix/BUILD
+index feb5e3320..fd8587709 100644
+--- a/coralnpu/hdl/verilog/matrix/BUILD
++++ b/coralnpu/hdl/verilog/matrix/BUILD
+@@ -10,7 +10,11 @@ exports_files(
+         "matmul_tiling.sv",
+         "pe_array.sv",
+         "pe_ctrl.sv",
+-        "pe_ws.sv",
++        "booth_encoder.sv",
++        "booth_ppg.sv",
++        "csa_tree.sv",
++        "pe_dot.sv",
++        "pe_group.sv",
+     ],
+     visibility = ["//hdl/chisel/src/coralnpu:__pkg__", "//tests/cocotb:__pkg__"],
+ )
+diff --git a/coralnpu/hdl/verilog/matrix/MatrixCore.sv b/coralnpu/hdl/verilog/matrix/MatrixCore.sv
+index d6e5b80e7..1d321fb00 100644
+--- a/coralnpu/hdl/verilog/matrix/MatrixCore.sv
++++ b/coralnpu/hdl/verilog/matrix/MatrixCore.sv
+@@ -81,6 +81,7 @@ module MatrixCore #(
+     localparam int PE_ACC_WIDTH  = 32;
+     localparam int PE_TILE_COLS  = 32;
+     localparam int PE_TILE_ROWS  = 32;
++    localparam int PE_DP_SIZE    = 4;
+     localparam int PE_ACT_INPUT_W = PE_TILE_COLS * PE_MAX_ELEM_WIDTH;
+     localparam int PE_WEIGHT_INPUT_W = PE_TILE_ROWS * PE_MAX_ELEM_WIDTH;
+     localparam int PE_ACC_ROW_W  = PE_TILE_COLS * PE_ACC_WIDTH;
+@@ -270,7 +271,7 @@ module MatrixCore #(
+     assign done_rob_age_o = dma_done_valid_w ? dma_done_rob_age_w :
+                     pe_done_valid_w ? pe_done_rob_age_w : zero_rob_age_q;
+ 
+-    // 当前 pe_ctrl 实现的是普通 32-bit 累加，不产生饱和事件。
++    // 阵列输出整数部分和，累加器写回 32 位定制 C 格式，当前不产生饱和事件。
+     assign xmsat_set_valid_o = 1'b0;
+     assign xmsat_set_bits_o = 1'b0;
+ 
+@@ -419,7 +420,8 @@ module MatrixCore #(
+         .MAX_ELEM_WIDTH ( PE_MAX_ELEM_WIDTH ),
+         .ACC_WIDTH      ( PE_ACC_WIDTH      ),
+         .TILE_COLS      ( PE_TILE_COLS      ),
+-        .TILE_ROWS      ( PE_TILE_ROWS      )
++        .TILE_ROWS      ( PE_TILE_ROWS      ),
++        .DP_SIZE        ( PE_DP_SIZE        )
+     ) u_pe_ctrl (
+         .clk                    ( clk                           ),
+         .rst_n                  ( rst_n                         ),
+diff --git a/coralnpu/hdl/verilog/matrix/pe_ctrl.sv b/coralnpu/hdl/verilog/matrix/pe_ctrl.sv
+index 22ef1dba8..c0018d460 100644
+--- a/coralnpu/hdl/verilog/matrix/pe_ctrl.sv
++++ b/coralnpu/hdl/verilog/matrix/pe_ctrl.sv
+@@ -1,5 +1,5 @@
+ /*
+-TILE_ROWS 必须 >= 3，否则输出 valid 延迟移位的索引需要单独处理。
++TILE_ROWS 必须为 DP_SIZE 的整数倍，且至少有两组以提供提前两拍的有效信号。
+ 当前支持 M、N、K <= 64；N/K 维度由 matmul_tiling 拆成最多四个 block。
+ 外部矩阵寄存器对此模块保持最高优先级，故暂不设计握手逻辑
+ 
+@@ -37,7 +37,8 @@ module pe_ctrl #(
+     parameter int MAX_ELEM_WIDTH = 8,
+     parameter int ACC_WIDTH  = 32,
+     parameter int TILE_COLS  = 32,
+-    parameter int TILE_ROWS  = 32
++    parameter int TILE_ROWS  = 32,
++    parameter int DP_SIZE    = 4
+ ) (
+     input  logic                                        clk                         ,
+     input  logic                                        rst_n                       ,
+@@ -115,9 +116,11 @@ module pe_ctrl #(
+     // 写回 metadata 按 block 保存 M、N、C reg 和 K block。
+     localparam int WRITEBACK_META_WIDTH   = M_CNT_WIDTH + COL_CNT_WIDTH + 3 + 1 + 1;
+     localparam int PE_ACC_WIDTH           = 2 * MAX_ELEM_WIDTH + $clog2(TILE_ROWS);  //  等于 2*8+5=21
++    // 每组在一拍内完成 DP_SIZE 行点积，行数仍用于 K 掩码和累加位宽。
++    localparam int ARRAY_STAGES           = TILE_ROWS / DP_SIZE;
+     localparam int ACCUM_PIPE_STAGES      = 4;
+     // block-head 在该位置有效时，下一拍将出现该 block 的首个累加结果。
+-    localparam int WRITEBACK_META_POP_INDEX = TILE_ROWS + ACCUM_PIPE_STAGES - 1;
++    localparam int WRITEBACK_META_POP_INDEX = ARRAY_STAGES + ACCUM_PIPE_STAGES - 1;
+ 
+     typedef enum logic [2:0] {
+         Idle,
+@@ -242,7 +245,7 @@ module pe_ctrl #(
+     logic [M_CNT_WIDTH-1:0]                     rd_write_count;
+     logic [M_CNT_WIDTH-1:0]                     rd_write_count_p1;
+     logic                                       output_block_head_in;
+-    logic [TILE_ROWS + ACCUM_PIPE_STAGES - 1:0] output_block_head_shift;
++    logic [WRITEBACK_META_POP_INDEX:0]          output_block_head_shift;
+     logic [COL_CNT_WIDTH-1:0]                   weight_count_p1;
+     logic [M_CNT_WIDTH-1:0]                     stream_count_p1;
+     logic [2:0]                                 tiling_rs1;
+@@ -645,23 +648,24 @@ module pe_ctrl #(
+ 
+     pe_array #(
+         .MAX_ELEM_WIDTH ( MAX_ELEM_WIDTH ),
+-        .PE_ACC_WIDTH   ( PE_ACC_WIDTH  ),   
+-        .TILE_COLS      ( TILE_COLS  ),
+-        .TILE_ROWS      ( TILE_ROWS  )
++        .PE_ACC_WIDTH   ( PE_ACC_WIDTH   ),   
++        .TILE_COLS      ( TILE_COLS      ),
++        .TILE_ROWS      ( TILE_ROWS      ),
++        .DP_SIZE        ( DP_SIZE        )
+     ) u_pe_array (
+-        .clk                    ( clk                ),
+-        .rst_n                  ( rst_n              ),
++        .clk                    ( clk               ),
++        .rst_n                  ( rst_n             ),
+         .load_weight_ping_i     ( load_weight_ping  ),
+         .load_weight_pong_i     ( load_weight_pong  ),
+-        .weight_bank_sel_i      ( {TILE_COLS{weight_bank_sel}} ),
+-        .weight_tile_i          ( weight_tile           ),
+-        .psum_top_valid_i       ( psum_top_valid   ),
+-        .act_top_valid_i        ( act_top_valid    ),
+-        .act_top_i              ( act_top          ),
+-        .psum_valid_o           ( psum_valid       ),
+-        .psum_pre_valid_o       ( psum_pre_valid   ),
+-        .psum_pre2_valid_o      ( psum_pre2_valid),
+-        .psum_bottom_o          ( psum_bottom      )
++        .weight_bank_sel_i      ( weight_bank_sel   ),
++        .weight_tile_i          ( weight_tile       ),
++        .psum_top_valid_i       ( psum_top_valid    ),
++        .act_top_valid_i        ( act_top_valid     ),
++        .act_top_i              ( act_top           ),
++        .psum_valid_o           ( psum_valid        ),
++        .psum_pre_valid_o       ( psum_pre_valid    ),
++        .psum_pre2_valid_o      ( psum_pre2_valid   ),
++        .psum_bottom_o          ( psum_bottom       )
+     );
+ 
+     assign output_block_head_in = rs1_read_valid_o && (stream_count == '0);
+@@ -669,7 +673,7 @@ module pe_ctrl #(
+         if (!rst_n) begin
+             output_block_head_shift <= '0;
+         end else begin
+-            output_block_head_shift <= {output_block_head_shift[TILE_ROWS + ACCUM_PIPE_STAGES - 2:0], output_block_head_in};
++            output_block_head_shift <= {output_block_head_shift[WRITEBACK_META_POP_INDEX-1:0], output_block_head_in};
+         end
+     end
+ 
+@@ -677,9 +681,9 @@ module pe_ctrl #(
+     // 这里按计算 block 粒度缓存一份 m / n / kblock / rd / last。
+     // act_psum 队列每弹出一块，就向累加 block FIFO 压一条记录；
+     // 输入侧第一个请求 beat 会打一发 block-head token，
+-    // 经过 TILE_ROWS 级移位后与输出 pre-valid 对齐，再把队头 metadata 读出来。
++    // 首拍请求比激活返回早一拍，按阵列组数延迟，与 psum_pre2_valid 对齐。
+     assign output_meta_push    = stream_pop;
+-    assign output_meta_pop     = output_block_head_shift[TILE_ROWS-2];  // pre2_valid
++    assign output_meta_pop     = output_block_head_shift[ARRAY_STAGES-2];  // pre2_valid
+     assign output_meta_wr_data = {tiling_act_nblock, tiling_act_psum_m_rows, tiling_psum_n_cols,
+                                   tiling_rs1[1:0], tiling_act_col, tiling_rd, tiling_act_psum_last};
+ 
+@@ -939,7 +943,7 @@ module pe_ctrl #(
+             matmul_finish_o <= 1'b0;
+         end
+         else begin
+-            if(output_block_head_shift[TILE_ROWS-1])
++            if(output_block_head_shift[ARRAY_STAGES-1])
+                 matmul_finish_o <= matmul_finish;
+         end
+     end
+diff --git a/coralnpu/tests/cocotb/BUILD b/coralnpu/tests/cocotb/BUILD
+index cff72fbb1..ef4030df7 100644
+--- a/coralnpu/tests/cocotb/BUILD
++++ b/coralnpu/tests/cocotb/BUILD
+@@ -259,7 +259,11 @@ genrule(
+         "//hdl/verilog/matrix:DW01_add.sv",
+         "//hdl/verilog/matrix:FPPA.sv",
+         "//hdl/verilog/matrix:accumulaters.sv",
+-        "//hdl/verilog/matrix:pe_ws.sv",
++        "//hdl/verilog/matrix:booth_encoder.sv",
++        "//hdl/verilog/matrix:booth_ppg.sv",
++        "//hdl/verilog/matrix:csa_tree.sv",
++        "//hdl/verilog/matrix:pe_dot.sv",
++        "//hdl/verilog/matrix:pe_group.sv",
+         "//hdl/verilog/matrix:pe_array.sv",
+         "//hdl/verilog/matrix:matmul_tiling.sv",
+         "//hdl/verilog/matrix:pe_ctrl.sv",
+@@ -284,6 +288,7 @@ cocotb_test_suite(
+         "pe_ctrl_m64_n3_k64_c_bank_conflict_free",
+         "pe_ctrl_m1_n1_k64_c_dependency",
+         "pe_ctrl_m64_n33_k64_debug",
++        "pe_ctrl_m5_n33_k37_tail",
+         "pe_ctrl_stream_weight_prefetch_early",
+         "pe_ctrl_stream_weight_prefetch_last_row",
+         "pe_ctrl_stream_weight_prefetch_weight_wait",
+diff --git a/coralnpu/tests/cocotb/pe_ctrl_standalone_test.py b/coralnpu/tests/cocotb/pe_ctrl_standalone_test.py
+index abe56633e..e47e19850 100644
+--- a/coralnpu/tests/cocotb/pe_ctrl_standalone_test.py
++++ b/coralnpu/tests/cocotb/pe_ctrl_standalone_test.py
+@@ -33,24 +33,27 @@ def custom_c_bits(value):
+     return (exponent << 24) | (sign << 23) | fraction
+ 
+ 
+-async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=False,
+-                        m_override=None):
+-    """Isolate K/N block accumulation using the system regression data."""
+-    m, n, k = m_override or 64, n_override or 3, 64
+-    a = [[0] * k for _ in range(m)]
+-    b = [[0] * k for _ in range(n)]
+-    for row in range(m):
+-        for group in range(2):
+-            for lane in range(4):
+-                a[row][32 * group + lane] = (-1 if (row + lane + group) & 1 else 1) * (
+-                    8 + row + lane + group * 2
+-                )
+-    for col in range(n):
+-        for group in range(2):
+-            for lane in range(4):
+-                b[col][32 * group + lane] = (-1 if (col + group) & 1 else 1) * (
+-                    5 + col * 2 + lane * 2 + group
+-                )
++async def run_two_k_blocks(dut, check_c_bank_conflicts, n=3, debug=False, m=64, k=64):
++    """Check two K blocks, including an optional partially valid second block."""
++    if k < 64:
++        # K 尾块未使用的字节故意填入非零值，覆盖组内掩码和跨组循环移位。
++        a = [[(row * 3 + i * 7) % 23 - 11 for i in range(64)] for row in range(m)]
++        b = [[(col * 5 + i * 3) % 17 - 8 for i in range(64)] for col in range(n)]
++    else:
++        a = [[0] * k for _ in range(m)]
++        b = [[0] * k for _ in range(n)]
++        for row in range(m):
++            for group in range(2):
++                for lane in range(4):
++                    a[row][32 * group + lane] = (-1 if (row + lane + group) & 1 else 1) * (
++                        8 + row + lane + group * 2
++                    )
++        for col in range(n):
++            for group in range(2):
++                for lane in range(4):
++                    b[col][32 * group + lane] = (-1 if (col + group) & 1 else 1) * (
++                        5 + col * 2 + lane * 2 + group
++                    )
+     a_scale = [[126 + (row + group) % 3 for row in range(m)] for group in range(2)]
+     b_scale = [[126 + (col + 2 * group) % 3 for col in range(n)] for group in range(2)]
+ 
+@@ -98,9 +101,16 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
+ 
+     async def memory_model():
+         nonlocal c_zero_n, pending
++        # 默认 32 行，每 4 行一级，检查阵列输出及提前一拍、两拍的有效信号。
++        valid_pipe = [False] * 8
+         while True:
+             await FallingEdge(dut.clk)
+ 
++            assert value(dut.psum_pre2_valid) == valid_pipe[-6]
++            assert value(dut.psum_pre_valid) == valid_pipe[-7]
++            assert value(dut.psum_valid) == valid_pipe[-8]
++            valid_pipe = valid_pipe[1:] + [pending["a"] is not None]
++
+             # Synchronous SRAM response captured on the previous rising edge.
+             req = pending
+             if req["a"] is None:
+@@ -237,7 +247,7 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
+     for row in range(m):
+         for col in range(n):
+             for group in range(2):
+-                dot = sum(a[row][idx] * b[col][idx] for idx in range(group * 32, group * 32 + 32))
++                dot = sum(a[row][idx] * b[col][idx] for idx in range(group * 32, min(k, group * 32 + 32)))
+                 expected[row][col] += math.ldexp(
+                     dot, a_scale[group][row] + b_scale[group][col] - 254 - 12
+                 )
+@@ -277,25 +287,30 @@ async def run_m64_n3_k64(dut, check_c_bank_conflicts, n_override=None, debug=Fal
+ 
+ @cocotb.test()
+ async def pe_ctrl_m64_n3_k64_ideal_c(dut):
+-    await run_m64_n3_k64(dut, check_c_bank_conflicts=False)
++    await run_two_k_blocks(dut, check_c_bank_conflicts=False)
+ 
+ 
+ @cocotb.test()
+ async def pe_ctrl_m64_n3_k64_c_bank_conflict_free(dut):
+-    await run_m64_n3_k64(dut, check_c_bank_conflicts=True)
++    await run_two_k_blocks(dut, check_c_bank_conflicts=True)
+ 
+ 
+ @cocotb.test()
+ async def pe_ctrl_m1_n1_k64_c_dependency(dut):
+     """Require K1 to read the K0 partial sum even with one-row weights/activations."""
+-    await run_m64_n3_k64(
+-        dut, check_c_bank_conflicts=True, m_override=1, n_override=1
++    await run_two_k_blocks(
++        dut, check_c_bank_conflicts=True, m=1, n=1
+     )
+ 
+ 
+ @cocotb.test()
+ async def pe_ctrl_m64_n33_k64_debug(dut):
+-    await run_m64_n3_k64(dut, check_c_bank_conflicts=False, n_override=33, debug=True)
++    await run_two_k_blocks(dut, check_c_bank_conflicts=False, n=33, debug=True)
++
++
++@cocotb.test()
++async def pe_ctrl_m5_n33_k37_tail(dut):
++    await run_two_k_blocks(dut, check_c_bank_conflicts=True, m=5, n=33, k=37)
+ 
+ 
+ async def run_stream_weight_prefetch(dut, n, launch_rows, expect_bank_wait=False,
+@@ -490,7 +505,8 @@ async def pe_ctrl_stream_weight_prefetch_weight_wait(dut):
+ 
+ @cocotb.test()
+ async def pe_ctrl_stream_weight_prefetch_bank_wait(dut):
+-    await run_stream_weight_prefetch(dut, n=1, launch_rows=[8, 8], expect_bank_wait=True)
++    # 阵列缩短到 8 拍，在第二条命令首行就请求第三次预取，确保两个 bank 仍被占用。
++    await run_stream_weight_prefetch(dut, n=1, launch_rows=[8, 0], expect_bank_wait=True)
+ 
+ 
+ @cocotb.test()
+--- a/coralnpu/hdl/verilog/SIM/matrix_core_load/matrix_core_load.f
++++ b/coralnpu/hdl/verilog/SIM/matrix_core_load/matrix_core_load.f
+@@ -29,7 +29,11 @@
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/DW01_add.sv
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/FPPA.sv
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/accumulaters.sv
+-/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/pe_ws.sv
++/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/booth_encoder.sv
++/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/booth_ppg.sv
++/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/csa_tree.sv
++/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/pe_dot.sv
++/home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/pe_group.sv
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/pe_array.sv
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/matmul_tiling.sv
+ /home/wjj/2-NPU/coralnpu/hdl/verilog/matrix/pe_ctrl.sv

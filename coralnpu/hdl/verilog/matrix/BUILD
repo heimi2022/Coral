@@ -10,7 +10,11 @@ exports_files(
         "matmul_tiling.sv",
         "pe_array.sv",
         "pe_ctrl.sv",
-        "pe_ws.sv",
+        "booth_encoder.sv",
+        "booth_ppg.sv",
+        "csa_tree.sv",
+        "pe_dot.sv",
+        "pe_group.sv",
     ],
     visibility = ["//hdl/chisel/src/coralnpu:__pkg__", "//tests/cocotb:__pkg__"],
 )

@@ -1,5 +1,5 @@
 /*
-TILE_ROWS 必须 >= 3，否则输出 valid 延迟移位的索引需要单独处理。
+TILE_ROWS 必须为 DP_SIZE 的整数倍，且至少有两组以提供提前两拍的有效信号。
 当前支持 M、N、K <= 64；N/K 维度由 matmul_tiling 拆成最多四个 block。
 外部矩阵寄存器对此模块保持最高优先级，故暂不设计握手逻辑
 
@@ -37,7 +37,8 @@ module pe_ctrl #(
     parameter int MAX_ELEM_WIDTH = 8,
     parameter int ACC_WIDTH  = 32,
     parameter int TILE_COLS  = 32,
-    parameter int TILE_ROWS  = 32
+    parameter int TILE_ROWS  = 32,
+    parameter int DP_SIZE    = 4
 ) (
     input  logic                                        clk                         ,
     input  logic                                        rst_n                       ,
@@ -115,9 +116,11 @@ module pe_ctrl #(
     // 写回 metadata 按 block 保存 M、N、C reg 和 K block。
     localparam int WRITEBACK_META_WIDTH   = M_CNT_WIDTH + COL_CNT_WIDTH + 3 + 1 + 1;
     localparam int PE_ACC_WIDTH           = 2 * MAX_ELEM_WIDTH + $clog2(TILE_ROWS);  //  等于 2*8+5=21
+    // 每组在一拍内完成 DP_SIZE 行点积，行数仍用于 K 掩码和累加位宽。
+    localparam int ARRAY_STAGES           = TILE_ROWS / DP_SIZE;
     localparam int ACCUM_PIPE_STAGES      = 4;
     // block-head 在该位置有效时，下一拍将出现该 block 的首个累加结果。
-    localparam int WRITEBACK_META_POP_INDEX = TILE_ROWS + ACCUM_PIPE_STAGES - 1;
+    localparam int WRITEBACK_META_POP_INDEX = ARRAY_STAGES + ACCUM_PIPE_STAGES - 1;
 
     typedef enum logic [2:0] {
         Idle,
@@ -242,7 +245,7 @@ module pe_ctrl #(
     logic [M_CNT_WIDTH-1:0]                     rd_write_count;
     logic [M_CNT_WIDTH-1:0]                     rd_write_count_p1;
     logic                                       output_block_head_in;
-    logic [TILE_ROWS + ACCUM_PIPE_STAGES - 1:0] output_block_head_shift;
+    logic [WRITEBACK_META_POP_INDEX:0]          output_block_head_shift;
     logic [COL_CNT_WIDTH-1:0]                   weight_count_p1;
     logic [M_CNT_WIDTH-1:0]                     stream_count_p1;
     logic [2:0]                                 tiling_rs1;
@@ -645,23 +648,24 @@ module pe_ctrl #(
 
     pe_array #(
         .MAX_ELEM_WIDTH ( MAX_ELEM_WIDTH ),
-        .PE_ACC_WIDTH   ( PE_ACC_WIDTH  ),   
-        .TILE_COLS      ( TILE_COLS  ),
-        .TILE_ROWS      ( TILE_ROWS  )
+        .PE_ACC_WIDTH   ( PE_ACC_WIDTH   ),   
+        .TILE_COLS      ( TILE_COLS      ),
+        .TILE_ROWS      ( TILE_ROWS      ),
+        .DP_SIZE        ( DP_SIZE        )
     ) u_pe_array (
-        .clk                    ( clk                ),
-        .rst_n                  ( rst_n              ),
+        .clk                    ( clk               ),
+        .rst_n                  ( rst_n             ),
         .load_weight_ping_i     ( load_weight_ping  ),
         .load_weight_pong_i     ( load_weight_pong  ),
-        .weight_bank_sel_i      ( {TILE_COLS{weight_bank_sel}} ),
-        .weight_tile_i          ( weight_tile           ),
-        .psum_top_valid_i       ( psum_top_valid   ),
-        .act_top_valid_i        ( act_top_valid    ),
-        .act_top_i              ( act_top          ),
-        .psum_valid_o           ( psum_valid       ),
-        .psum_pre_valid_o       ( psum_pre_valid   ),
-        .psum_pre2_valid_o      ( psum_pre2_valid),
-        .psum_bottom_o          ( psum_bottom      )
+        .weight_bank_sel_i      ( weight_bank_sel   ),
+        .weight_tile_i          ( weight_tile       ),
+        .psum_top_valid_i       ( psum_top_valid    ),
+        .act_top_valid_i        ( act_top_valid     ),
+        .act_top_i              ( act_top           ),
+        .psum_valid_o           ( psum_valid        ),
+        .psum_pre_valid_o       ( psum_pre_valid    ),
+        .psum_pre2_valid_o      ( psum_pre2_valid   ),
+        .psum_bottom_o          ( psum_bottom       )
     );
 
     assign output_block_head_in = rs1_read_valid_o && (stream_count == '0);
@@ -669,7 +673,7 @@ module pe_ctrl #(
         if (!rst_n) begin
             output_block_head_shift <= '0;
         end else begin
-            output_block_head_shift <= {output_block_head_shift[TILE_ROWS + ACCUM_PIPE_STAGES - 2:0], output_block_head_in};
+            output_block_head_shift <= {output_block_head_shift[WRITEBACK_META_POP_INDEX-1:0], output_block_head_in};
         end
     end
 
@@ -677,9 +681,9 @@ module pe_ctrl #(
     // 这里按计算 block 粒度缓存一份 m / n / kblock / rd / last。
     // act_psum 队列每弹出一块，就向累加 block FIFO 压一条记录；
     // 输入侧第一个请求 beat 会打一发 block-head token，
-    // 经过 TILE_ROWS 级移位后与输出 pre-valid 对齐，再把队头 metadata 读出来。
+    // 首拍请求比激活返回早一拍，按阵列组数延迟，与 psum_pre2_valid 对齐。
     assign output_meta_push    = stream_pop;
-    assign output_meta_pop     = output_block_head_shift[TILE_ROWS-2];  // pre2_valid
+    assign output_meta_pop     = output_block_head_shift[ARRAY_STAGES-2];  // pre2_valid
     assign output_meta_wr_data = {tiling_act_nblock, tiling_act_psum_m_rows, tiling_psum_n_cols,
                                   tiling_rs1[1:0], tiling_act_col, tiling_rd, tiling_act_psum_last};
 
@@ -939,7 +943,7 @@ module pe_ctrl #(
             matmul_finish_o <= 1'b0;
         end
         else begin
-            if(output_block_head_shift[TILE_ROWS-1])
+            if(output_block_head_shift[ARRAY_STAGES-1])
                 matmul_finish_o <= matmul_finish;
         end
     end
