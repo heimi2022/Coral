@@ -10,6 +10,8 @@ module booth_ppg_tb #(parameter int W = 8);
     wire [DIGITS-1:0] one, two, neg;
     wire [DIGITS-1:0][2*W-1:0] rows;
     wire neg_last;
+    logic psum_valid;
+    logic [DIGITS-1:0][2*W-1:0] zero_rows;
     integer checks = 0;
 
     booth_encoder #(.ELEM_WIDTH(W)) enc (
@@ -27,7 +29,7 @@ module booth_ppg_tb #(parameter int W = 8);
     end
 
     booth_ppg #(.ELEM_WIDTH(W)) ppg (
-        .weight_i(weight), .one_i(one), .two_i(two), .neg_i(neg),
+        .psum_valid_i(psum_valid), .weight_i(weight), .one_i(one), .two_i(two), .neg_i(neg),
         .pp_o(rows), .neg_last_o(neg_last)
     );
 
@@ -58,6 +60,17 @@ module booth_ppg_tb #(parameter int W = 8);
     endtask
 
     initial begin
+        // 无效列即使收到未知输入，部分积行也应与零激活一致。
+        psum_valid = 1;
+        check_pair(0, 0);
+        zero_rows = rows;
+        psum_valid = 0;
+        act = 'x;
+        weight = 'x;
+        #1;
+        if (rows !== zero_rows || neg_last !== 1'b0)
+            $fatal(1, "PPG isolation failed for W=%0d", W);
+        psum_valid = 1;
         if (W <= 8) begin
             for (int a = MIN_VAL; a <= MAX_VAL; a++)
                 for (int b = MIN_VAL; b <= MAX_VAL; b++)

@@ -27,12 +27,12 @@ module pe_dot_tb;
     pe_dot dut (.*);
     always #5 clk = ~clk;
 
-    // 直接检查 PPG 端口，避免结果寄存器保持旧值掩盖隔离失效。
+    // 直接检查 PPG 内部隔离后的控制信号，避免结果寄存器保持旧值掩盖隔离失效。
     for (genvar i = 0; i < 4; i++) begin : check_isolation
         always @(posedge clk) begin
-            if (!psum_valid_i && {dut.gen_mul[i].u_ppg.one_i,
-                                  dut.gen_mul[i].u_ppg.two_i,
-                                  dut.gen_mul[i].u_ppg.neg_i} !== 12'b0)
+            if (!psum_valid_i && {dut.gen_mul[i].u_ppg.one,
+                                  dut.gen_mul[i].u_ppg.two,
+                                  dut.gen_mul[i].u_ppg.neg} !== 12'b0)
                 $fatal(1, "PPG isolation failed at step %0d lane %0d", checks, i);
         end
     end
